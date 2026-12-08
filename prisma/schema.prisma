@@ -76,6 +76,8 @@ model Organization {
   status               OrgStatus @default(active)
   suspendedAt          DateTime?
   suspendedReason      String?
+  // Prueba gratis («Mi plan»): último día de la prueba (fecha a medianoche UTC). Null = sin prueba.
+  trialEndsAt          DateTime?
   createdAt            DateTime @default(now())
   updatedAt            DateTime @updatedAt
 

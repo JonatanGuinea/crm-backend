@@ -1,5 +1,11 @@
 # CHANGELOG — crm-backend
 
+## 2026-12-08 — Prueba gratis en «Mi plan»
+
+**Schema** (aditivo, `prisma/manual-migrations/2026-12-08-trial.sql`, APLICAR EN PROD ANTES DEL DEPLOY): `Organization.trialEndsAt` (último día de la prueba, medianoche UTC; null = sin prueba). El mismo SQL carga Friwood hasta el 20/12/2026 (90 días desde el alta del 21/09).
+
+- `GET /api/organizations/current/plan` devuelve `trial` ({ endsAt, daysLeft, active }), con los días contados en hora de Argentina.
+
 ## 2026-12-08 — «Mi plan» (plan de DanteUP contratado)
 
 - `src/config/plans.js`: catálogo de planes (hoy solo `beta_fundador`, copiado de `OFERTA_BETA` de la landing) y datos de soporte (`SUPPORT_EMAIL`, `SUPPORT_WHATSAPP` opcionales por env).

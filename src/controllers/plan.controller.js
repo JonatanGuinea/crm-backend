@@ -8,7 +8,7 @@ export async function getMyPlan(req, res) {
   try {
     const orgId = req.user.organizationId
     const [org, members] = await Promise.all([
-      prisma.organization.findUnique({ where: { id: orgId }, select: { id: true, name: true, createdAt: true } }),
+      prisma.organization.findUnique({ where: { id: orgId }, select: { id: true, name: true, createdAt: true, trialEndsAt: true } }),
       prisma.organizationMembership.groupBy({ by: ['status'], where: { organizationId: orgId, status: { in: ['active', 'invited'] } }, _count: true }),
     ])
     if (!org) return fail(res, 404, 'Empresa no encontrada')
@@ -22,9 +22,19 @@ export async function getMyPlan(req, res) {
       where: { userId: req.user.id, organizationId: orgId, status: 'active' }, select: { role: true },
     }))?.role
 
+    // Prueba gratis: vigente hasta trialEndsAt inclusive (días contados en hora de Argentina)
+    let trial = null
+    if (org.trialEndsAt) {
+      const arg = new Date(Date.now() - 3 * 60 * 60 * 1000)
+      const today = Date.UTC(arg.getUTCFullYear(), arg.getUTCMonth(), arg.getUTCDate())
+      const daysLeft = Math.round((org.trialEndsAt.getTime() - today) / 86400000)
+      trial = { endsAt: org.trialEndsAt, daysLeft: Math.max(0, daysLeft), active: daysLeft >= 0 }
+    }
+
     success(res, 200, {
       organization: { name: org.name, since: org.createdAt },
       plan,
+      trial,
       usage: {
         activeUsers: active,
         invitedUsers: invited,
