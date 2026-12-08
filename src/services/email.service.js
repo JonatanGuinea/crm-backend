@@ -1,4 +1,5 @@
 import nodemailer from 'nodemailer'
+import { recordMail, setAlertSender } from './mail-usage.service.js'
 
 const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:5173'
 const BACKEND_URL  = process.env.BACKEND_URL  || `http://localhost:${process.env.PORT || 8000}`
@@ -22,7 +23,7 @@ export async function sendPasswordResetEmail({ to, name, token }) {
   const subject  = 'Restablecer contraseña — DANTEUP CRM'
   const html     = buildPasswordResetEmailHtml({ name, resetUrl })
 
-  await createTransporter().sendMail({
+  await sendTracked('password_reset', {
     from: systemFrom(),
     to,
     subject,
@@ -132,7 +133,7 @@ export async function sendPasswordChangeEmail({ to, name, token }) {
   const subject    = 'Confirmá el cambio de contraseña — DANTEUP CRM'
   const html       = buildPasswordChangeEmailHtml({ name, confirmUrl })
 
-  await createTransporter().sendMail({
+  await sendTracked('password_change', {
     from: systemFrom(),
     to,
     subject,
@@ -243,7 +244,7 @@ export async function sendVerificationEmail({ to, name, token }) {
   const subject   = 'Confirmá tu cuenta en DANTEUP CRM'
   const html      = buildVerificationEmailHtml({ name, verifyUrl })
 
-  await createTransporter().sendMail({
+  await sendTracked('verification', {
     from: systemFrom(),
     to,
     subject,
@@ -364,11 +365,23 @@ function createTransporter() {
   })
 }
 
+// Todo envío pasa por acá: manda y anota el resultado en el registro de correos (MailUsage).
+async function sendTracked(kind, options) {
+  try {
+    const info = await createTransporter().sendMail(options)
+    await recordMail(kind, true)
+    return info
+  } catch (err) {
+    await recordMail(kind, false)
+    throw err
+  }
+}
+
 export async function sendInvitationEmail({ to, inviteeName, orgName, role, inviteLink, isNewUser }) {
   const subject = `Te invitaron a unirse a ${orgName}`
   const html    = buildInvitationEmailHtml({ inviteeName, orgName, role, inviteLink, isNewUser })
 
-  await createTransporter().sendMail({
+  await sendTracked('invitation', {
     from: systemFrom(),
     to,
     subject,
@@ -488,7 +501,7 @@ export async function sendMonthlyReportEmail({ to, ownerName, orgName, year, mon
   const subject  = `Informe mensual ${monthStr} — ${orgName}`
   const html     = buildReportEmailHtml({ ownerName, orgName, monthStr, filename })
 
-  await createTransporter().sendMail({
+  await sendTracked('monthly_report', {
     from: `${orgName} - Informe mensual <${process.env.SMTP_USER}>`,
     to,
     subject,
@@ -609,7 +622,7 @@ export async function sendQuoteReminderEmail({ to, clientName, orgName, orgLogo,
   const subject = `Recordatorio · Presupuesto #${num} — ${orgName}`
   const html    = buildReminderEmailHtml({ clientName, orgName, orgLogoUrl, num, quoteTitle, totalFmt, publicUrl })
 
-  await createTransporter().sendMail({
+  await sendTracked('quote_reminder', {
     from: `${orgName} - Recordatorio <${process.env.SMTP_USER}>`,
     to,
     subject,
@@ -754,7 +767,7 @@ export async function sendPaymentReminderEmail({
     cuotaLabel, amountFmt, publicUrl
   })
 
-  await createTransporter().sendMail({
+  await sendTracked('payment_reminder', {
     from: `${orgName} - Recordatorio <${process.env.SMTP_USER}>`,
     to,
     subject,
@@ -892,7 +905,7 @@ export async function sendMembershipReminderEmail({
     membershipName: esc(membershipName), periodLabel, dueFmt, amountFmt
   })
 
-  await createTransporter().sendMail({
+  await sendTracked('membership_reminder', {
     from: `${orgName} - Recordatorio <${process.env.SMTP_USER}>`,
     to,
     subject,
@@ -1003,7 +1016,7 @@ export async function sendQuoteExpiredEmail({ to, clientName, orgName, orgLogo, 
     num, quoteTitle: esc(quoteTitle), validFmt, publicUrl
   })
 
-  await createTransporter().sendMail({
+  await sendTracked('quote_expired', {
     from: `${orgName} - Presupuesto <${process.env.SMTP_USER}>`,
     to,
     subject,
@@ -1111,7 +1124,7 @@ export async function sendQuoteEmail({ to, clientName, orgName, orgLogo, quoteId
                 :                         `Presupuesto #${num} — ${orgName}`
   const html    = buildEmailHtml({ clientName, orgName, orgLogoUrl, num, quoteTitle, totalFmt, publicUrl, variant, validFmt })
 
-  await createTransporter().sendMail({
+  await sendTracked('quote', {
     from: `${orgName} - Presupuesto <${process.env.SMTP_USER}>`,
     to,
     subject,
@@ -1153,7 +1166,7 @@ export async function sendBackupFailureEmail(errorMessage) {
 </body>
 </html>`
 
-  await createTransporter().sendMail({ from: systemFrom(), to, subject, html })
+  await sendTracked('system_alert', { from: systemFrom(), to, subject, html })
   console.log(`[backup] Alerta de error enviada → ${to}`)
 }
 
@@ -1273,3 +1286,44 @@ function buildEmailHtml({ clientName, orgName, orgLogoUrl, num, quoteTitle, tota
 </body>
 </html>`
 }
+
+// Alerta de cupo de correos (70 % y 90 % del límite diario o mensual), a los administradores del sistema.
+async function sendMailQuotaAlert({ to, scope, level, used, limit, provider }) {
+  const periodo = scope === 'day' ? 'diario' : 'mensual'
+  const subject = `[DANTEUP CRM] Correos: ${level} % del límite ${periodo}`
+  const quedan  = Math.max(0, limit - used)
+  const html = `<!DOCTYPE html>
+<html lang="es">
+<head><meta charset="UTF-8"><title>Cupo de correos</title></head>
+<body style="margin:0;padding:40px 16px;background:#0B0B0C;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+  <table width="100%" cellpadding="0" cellspacing="0">
+    <tr><td align="center">
+      <table width="100%" style="max-width:540px;border-radius:0 16px 16px 0;overflow:hidden;border:1px solid #2C2C2F;background:#141415;">
+        <tr><td style="padding:20px 28px;background:#0B0B0C;">
+          <span style="color:#F2EDE3;font-size:14px;font-weight:700;">DANTEUP CRM</span>
+          <span style="float:right;background:${level >= 90 ? '#E58373' : '#E5C373'};color:#0B0B0C;font-size:10px;font-weight:700;letter-spacing:1px;text-transform:uppercase;padding:3px 8px;border-radius:0 4px 4px 0;">Correos ${level} %</span>
+        </td></tr>
+        <tr><td style="padding:28px;background:#141415;">
+          <p style="margin:0 0 12px;color:#F2EDE3;font-size:15px;font-weight:600;">Se usó el ${level} % del límite ${periodo} de correos</p>
+          <p style="margin:0 0 20px;color:#B9B4AA;font-size:13px;line-height:1.6;">
+            Van <strong style="color:#F2EDE3;">${used}</strong> de <strong style="color:#F2EDE3;">${limit}</strong> correos (${provider}). Quedan <strong style="color:#F2EDE3;">${quedan}</strong>.
+            Si se llega al límite, los envíos (recuperación de contraseña, presupuestos, recordatorios) pueden fallar hasta el próximo ${scope === 'day' ? 'día' : 'mes'}.
+          </p>
+          <p style="margin:0;color:#B9B4AA;font-size:13px;line-height:1.6;">El detalle está en el panel Sistema → Correos.</p>
+        </td></tr>
+        <tr><td style="padding:16px 28px;background:#0B0B0C;text-align:center;">
+          <p style="margin:0;color:#5C5850;font-size:11px;">DANTEUP CRM — alerta automática</p>
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`
+  try {
+    await sendTracked('system_alert', { from: systemFrom(), to, subject, html })
+    console.log(`[mail-usage] Alerta ${level} % (${periodo}) → ${to.join(', ')}`)
+  } catch (err) {
+    console.error('[mail-usage] No se pudo mandar la alerta:', err.message)
+  }
+}
+setAlertSender(sendMailQuotaAlert)

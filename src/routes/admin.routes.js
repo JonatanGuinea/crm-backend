@@ -51,6 +51,7 @@ router.get('/audit/:id', c.auditEvent)
 
 // Infraestructura y backups
 router.get('/infra', c.infra)
+router.get('/mail-usage', c.mailUsage)
 router.get('/backups', c.backups)
 router.post('/backups/run', backup, c.runBackup)
 

@@ -1044,3 +1044,17 @@ model AuditLog {
   @@index([action, createdAt(sort: Desc)])
   @@index([entity, entityId])
 }
+
+// Registro de correos enviados (panel Sistema). Una fila por día ('D:AAAA-MM-DD') y por mes ('M:AAAA-MM').
+model MailUsage {
+  key           String   @id
+  period        String
+  sent          Int      @default(0)
+  failed        Int      @default(0)
+  byKind        Json     @default("{}")
+  providerCount Int?
+  alertLevel    Int      @default(0)
+  updatedAt     DateTime @default(now())
+
+  @@index([period, key])
+}

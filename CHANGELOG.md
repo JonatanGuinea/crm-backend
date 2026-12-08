@@ -1,5 +1,16 @@
 # CHANGELOG — crm-backend
 
+## 2026-12-08 — Registro de correos enviados (panel Sistema → Correos)
+
+**Cambio:** cada correo que manda el CRM queda registrado, para saber cuántos se usaron y cuántos quedan del cupo del proveedor.
+
+**Schema** (aditivo, `prisma/manual-migrations/2026-12-08-mail-usage.sql`, aplicado en prod antes del deploy): tabla `MailUsage`, una fila por día (`D:AAAA-MM-DD`) y una por mes (`M:AAAA-MM`) con enviados, fallidos, desglose por tipo (`byKind`), `providerCount` y `alertLevel`. Fechas en hora de Argentina.
+
+- `email.service.js`: los 11 envíos pasan por `sendTracked(tipo, opciones)`, que manda y registra el resultado. El registro nunca hace fallar un envío.
+- `mail-usage.service.js`: conteo atómico (INSERT … ON CONFLICT), límites por env `MAIL_DAILY_LIMIT` y `MAIL_MONTHLY_LIMIT` (vacío o 0 = sin límite), alerta por correo a los administradores del sistema al pasar el 70 % y el 90 % (una vez por período).
+- Hoy (Migadu) el número es conteo propio. Para Resend queda `recordProviderUsage({ day, month })`: guarda el consumo que informa el proveedor y la pantalla lo usa en lugar del conteo propio.
+- Endpoint nuevo: `GET /api/admin/mail-usage` (auth + requireSystemAdmin).
+
 ## 2026-11-17 — Consola de super administración (panel Sistema)
 
 **Cambio:** se amplía el panel Sistema a una consola completa, con auditoría, suspensión de empresas, cuentas deshabilitables y monitoreo.

@@ -13,6 +13,7 @@ import { listAudit, getAuditEvent, auditFacets } from '../services/admin-audit.s
 import { getInfra, listBackups, backupHistory } from '../services/admin-infra.service.js'
 import { runDatabaseBackup } from '../services/backup.service.js'
 import { renderExport } from '../services/admin-export.service.js'
+import { getMailUsage } from '../services/mail-usage.service.js'
 
 // El bucket de backups es compartido entre producción y desarrollo: fuera de producción un backup
 // manual subiría la DB de desarrollo como si fuera el backup del día. Se bloquea salvo override explícito.
@@ -122,6 +123,9 @@ export const auditEvent = handler(async (req, res) => {
 })
 
 // ── Infraestructura y backups ───────────────────────────────────────────────
+// ── Correos ──
+export const mailUsage = handler(async (req, res) => success(res, 200, await getMailUsage()))
+
 export const infra = handler(async (req, res) => success(res, 200, await getInfra({ fresh: req.query.fresh === '1' })))
 
 export const backups = handler(async (req, res) => {
