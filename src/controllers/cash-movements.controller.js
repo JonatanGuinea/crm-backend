@@ -110,8 +110,10 @@ export async function confirmMovement(req, res) {
     const before = Number(account.currentBalance)
     const after  = before + delta
 
-    const _n = new Date()
-    const today = new Date(_n.getFullYear(), _n.getMonth(), _n.getDate(), 0, 0, 0, 0)
+    // Fecha de cobro = hoy en Argentina (UTC-3), guardada como medianoche UTC como el resto de las fechas.
+    // Antes se usaba el reloj del servidor (UTC): confirmar entre las 21 y las 24 h quedaba con fecha del día siguiente.
+    const arg = new Date(Date.now() - 3 * 60 * 60 * 1000)
+    const today = new Date(Date.UTC(arg.getUTCFullYear(), arg.getUTCMonth(), arg.getUTCDate(), 0, 0, 0, 0))
 
     await prisma.$transaction(async (tx) => {
       await tx.cashMovement.update({

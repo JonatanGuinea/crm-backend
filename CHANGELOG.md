@@ -1,5 +1,9 @@
 # CHANGELOG — crm-backend
 
+## 2026-12-08 — Fecha de cobro al confirmar en hora de Argentina
+
+- `confirmMovement` (Confirmar en Finanzas y en Membresías) toma la fecha de hoy en Argentina (UTC-3), guardada como medianoche UTC. Antes usaba el reloj del servidor (UTC) y confirmar entre las 21 y las 24 h quedaba con fecha del día siguiente (p. ej. 31/12 22 h → 1/1, ingreso en el mes equivocado).
+
 ## 2026-12-08 — Membresías: estado del pago del mes
 
 - `GET /api/memberships` devuelve por membresía `currentCharge` (cobro del mes en curso, buscado por `period`, con estado paid/pending/overdue) y `oldestOverdue` (atrasado más viejo de meses anteriores y cuántos hay), y `currentPeriod` en la respuesta. Sin cambios de schema.
