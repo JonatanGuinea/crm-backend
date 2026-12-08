@@ -1,5 +1,11 @@
 # CHANGELOG — crm-backend
 
+## 2026-12-08 — «Mi plan» (plan de DanteUP contratado)
+
+- `src/config/plans.js`: catálogo de planes (hoy solo `beta_fundador`, copiado de `OFERTA_BETA` de la landing) y datos de soporte (`SUPPORT_EMAIL`, `SUPPORT_WHATSAPP` opcionales por env).
+- `GET /api/organizations/current/plan` (dueño y admins; colaboradores → 403): plan, uso de usuarios (activos, invitados, adicionales y costo), total mensual, soporte y `canRequestChange` (solo el dueño).
+- `Organization.plan` (free/pro/enterprise) no se usa para esto.
+
 ## 2026-12-08 — Fecha de cobro al confirmar en hora de Argentina
 
 - `confirmMovement` (Confirmar en Finanzas y en Membresías) toma la fecha de hoy en Argentina (UTC-3), guardada como medianoche UTC. Antes usaba el reloj del servidor (UTC) y confirmar entre las 21 y las 24 h quedaba con fecha del día siguiente (p. ej. 31/12 22 h → 1/1, ingreso en el mes equivocado).
