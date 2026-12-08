@@ -72,22 +72,43 @@ export async function getMemberships(req, res) {
     orderBy: [{ status: 'asc' }, { createdAt: 'desc' }],
   })
 
+  // Mes en curso en Argentina ("YYYY-MM"), para la columna "Pago del mes"
+  const currentPeriod = `${today.getUTCFullYear()}-${String(today.getUTCMonth() + 1).padStart(2, '0')}`
+
   const ids = memberships.map(m => m.id)
-  const pending = ids.length === 0 ? [] : await prisma.cashMovement.findMany({
-    where:   { membershipId: { in: ids }, status: 'pending' },
-    select:  { membershipId: true, date: true, amount: true },
-    orderBy: { date: 'asc' },
-  })
+  const [pending, current] = ids.length === 0 ? [[], []] : await Promise.all([
+    prisma.cashMovement.findMany({
+      where:   { membershipId: { in: ids }, status: 'pending' },
+      select:  { id: true, membershipId: true, date: true, amount: true, period: true },
+      orderBy: { date: 'asc' },
+    }),
+    // Cobro del mes en curso, por período (al confirmarlo su fecha pasa a ser la del pago)
+    prisma.cashMovement.findMany({
+      where:  { membershipId: { in: ids }, period: currentPeriod, status: { in: ['pending', 'confirmed'] } },
+      select: { id: true, membershipId: true, date: true, amount: true, period: true, status: true },
+    }),
+  ])
 
   const items = memberships.map(m => {
     const own      = pending.filter(p => p.membershipId === m.id)
     const overdue  = own.filter(p => p.date < today)
     const next     = own.find(p => p.date >= today)
+    const cur      = current.find(c => c.membershipId === m.id)
+    // Atrasados de meses anteriores (el del mes en curso ya se muestra en currentCharge)
+    const older    = overdue.filter(p => p.period !== currentPeriod)
     return {
       ...m,
       nextChargeDate: next?.date ?? null,
       overdueCount:   overdue.length,
       overdueAmount:  overdue.reduce((s, p) => s + Number(p.amount), 0),
+      currentCharge:  cur ? {
+        id:     cur.id,
+        period: cur.period,
+        amount: cur.amount,
+        date:   cur.date,
+        state:  cur.status === 'confirmed' ? 'paid' : cur.date < today ? 'overdue' : 'pending',
+      } : null,
+      oldestOverdue:  older[0] ? { id: older[0].id, period: older[0].period, amount: older[0].amount, count: older.length } : null,
     }
   })
 
@@ -99,7 +120,7 @@ export async function getMemberships(req, res) {
     overdueAmount:  items.reduce((s, m) => s + m.overdueAmount, 0),
   }
 
-  success(res, 200, { items, summary })
+  success(res, 200, { items, summary, currentPeriod })
 }
 
 export async function createMembership(req, res) {

@@ -1,5 +1,9 @@
 # CHANGELOG — crm-backend
 
+## 2026-12-08 — Membresías: estado del pago del mes
+
+- `GET /api/memberships` devuelve por membresía `currentCharge` (cobro del mes en curso, buscado por `period`, con estado paid/pending/overdue) y `oldestOverdue` (atrasado más viejo de meses anteriores y cuántos hay), y `currentPeriod` en la respuesta. Sin cambios de schema.
+
 ## 2026-12-08 — Registro de correos enviados (panel Sistema → Correos)
 
 **Cambio:** cada correo que manda el CRM queda registrado, para saber cuántos se usaron y cuántos quedan del cupo del proveedor.
