@@ -1,5 +1,13 @@
 # CHANGELOG — crm-backend
 
+## 2026-12-08 — Condiciones del plan editables desde el panel Sistema
+
+**Schema** (aditivo, `prisma/manual-migrations/2026-12-08-plan-terms.sql`, APLICAR EN PROD ANTES DEL DEPLOY): `Organization.planPrice` (precio mensual especial), `planIncludedUsers` (usuarios incluidos especiales) y `planNote` (nota interna). Null = lo del plan.
+
+- `PATCH /api/admin/organizations/:id/plan-terms` (sysadmin): prueba gratis (`trialEndsAt` AAAA-MM-DD o null), precio, usuarios incluidos, nota y motivo. Queda en la auditoría como `admin.organization.plan_terms` con antes/después.
+- `GET /api/admin/organizations/:id` devuelve `danteupPlan` (plan efectivo, prueba, usuarios activos, nota).
+- `config/plans.js`: `effectivePlan(org)` y `trialInfo(fecha)`. `GET /api/organizations/current/plan` usa el precio y los usuarios especiales; la nota interna nunca se envía al cliente.
+
 ## 2026-12-08 — Prueba gratis en «Mi plan»
 
 **Schema** (aditivo, `prisma/manual-migrations/2026-12-08-trial.sql`, APLICAR EN PROD ANTES DEL DEPLOY): `Organization.trialEndsAt` (último día de la prueba, medianoche UTC; null = sin prueba). El mismo SQL carga Friwood hasta el 20/12/2026 (90 días desde el alta del 21/09).

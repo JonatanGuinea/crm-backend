@@ -78,6 +78,10 @@ model Organization {
   suspendedReason      String?
   // Prueba gratis («Mi plan»): último día de la prueba (fecha a medianoche UTC). Null = sin prueba.
   trialEndsAt          DateTime?
+  // Condiciones especiales del plan (panel Sistema). Null = las del catálogo (src/config/plans.js).
+  planPrice            Decimal?  @db.Decimal(15, 2)
+  planIncludedUsers    Int?
+  planNote             String?   // nota interna, no se muestra al cliente
   createdAt            DateTime @default(now())
   updatedAt            DateTime @updatedAt
 

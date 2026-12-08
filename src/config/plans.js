@@ -37,3 +37,25 @@ export const SUPPORT = {
   whatsapp: (process.env.SUPPORT_WHATSAPP || '').replace(/\D/g, '') || null,
   hours: 'Lunes a viernes de 14 a 18 h (hora de Argentina)',
 }
+
+// Plan efectivo de una empresa: catálogo + condiciones especiales cargadas desde el panel Sistema
+// (Organization.planPrice / planIncludedUsers). Lo usan «Mi plan» y el detalle de empresa del panel.
+export function effectivePlan(org) {
+  const base = PLANS[DEFAULT_PLAN_ID]
+  const customPrice = org?.planPrice != null
+  const customUsers = org?.planIncludedUsers != null
+  const monthlyPrice = customPrice ? Number(org.planPrice) : base.monthlyPrice
+  const includedUsers = customUsers ? org.planIncludedUsers : base.includedUsers
+  const includes = base.includes.slice()
+  if (customUsers) includes[0] = `Una empresa con hasta ${includedUsers} usuario${includedUsers !== 1 ? 's' : ''}, dueño incluido`
+  return { ...base, monthlyPrice, includedUsers, includes, customPrice, customUsers, catalogPrice: base.monthlyPrice, catalogUsers: base.includedUsers }
+}
+
+// Prueba gratis: vigente hasta trialEndsAt inclusive, días contados en hora de Argentina.
+export function trialInfo(trialEndsAt) {
+  if (!trialEndsAt) return null
+  const arg = new Date(Date.now() - 3 * 60 * 60 * 1000)
+  const today = Date.UTC(arg.getUTCFullYear(), arg.getUTCMonth(), arg.getUTCDate())
+  const daysLeft = Math.round((new Date(trialEndsAt).getTime() - today) / 86400000)
+  return { endsAt: trialEndsAt, daysLeft: Math.max(0, daysLeft), active: daysLeft >= 0 }
+}

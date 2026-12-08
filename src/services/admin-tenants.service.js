@@ -1,4 +1,5 @@
 import prisma from '../config/db.js'
+import { effectivePlan, trialInfo } from '../config/plans.js'
 import { BadRequest, parsePage, parseRange, oneOf, parseId, parseSearch, paginated } from '../utils/admin-params.js'
 import { getActivityFeed, lastActivityBy } from './admin-activity.service.js'
 
@@ -91,6 +92,7 @@ export async function getOrganizationDetail(id) {
     select: {
       ...ORG_SELECT,
       cuit: true, email: true, phone: true, website: true, address: true, city: true, province: true, updatedAt: true,
+      trialEndsAt: true, planPrice: true, planIncludedUsers: true, planNote: true,
       _count: { select: { clients: true, projects: true, quotes: true, products: true, tasks: true, cashMovements: true, stockMovements: true, clientMemberships: true, suppliers: true } },
       memberships: {
         orderBy: { createdAt: 'asc' },
@@ -108,8 +110,15 @@ export async function getOrganizationDetail(id) {
     decorateOrgs([{ ...org, _count: org._count }]),
   ])
   const { memberships, _count, ...rest } = org
+  const plan = effectivePlan(org)
   return {
     ...rest,
+    danteupPlan: {
+      name: plan.name, monthlyPrice: plan.monthlyPrice, includedUsers: plan.includedUsers, extraUserPrice: plan.extraUserPrice,
+      customPrice: plan.customPrice, customUsers: plan.customUsers, catalogPrice: plan.catalogPrice, catalogUsers: plan.catalogUsers,
+      activeUsers: memberships.filter(m => m.status === 'active').length,
+      trial: trialInfo(org.trialEndsAt), note: org.planNote,
+    },
     team: decorated.team,
     lastActivityAt: decorated.lastActivityAt,
     counts: _count,

@@ -62,6 +62,53 @@ export const setOrganizationStatus = handler(async (req, res) => {
   success(res, 200, after)
 })
 
+// ── Plan DanteUP de la empresa: prueba gratis y condiciones especiales ───────
+// Body (todo opcional, null = quitar / volver al catálogo): trialEndsAt 'AAAA-MM-DD', planPrice, planIncludedUsers, planNote, reason
+const PLAN_FIELDS = { id: true, name: true, trialEndsAt: true, planPrice: true, planIncludedUsers: true, planNote: true }
+export const setOrganizationPlanTerms = handler(async (req, res) => {
+  const id = parseId(req.params.id)
+  const b = req.body || {}
+  const data = {}
+  if ('trialEndsAt' in b) {
+    if (b.trialEndsAt == null || b.trialEndsAt === '') data.trialEndsAt = null
+    else {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(b.trialEndsAt))
+      const d = m && new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]))
+      if (!d || d.getUTCDate() !== +m[3]) throw new BadRequest('Fecha de fin de prueba inválida (AAAA-MM-DD)')
+      data.trialEndsAt = d
+    }
+  }
+  if ('planPrice' in b) {
+    if (b.planPrice == null || b.planPrice === '') data.planPrice = null
+    else {
+      const n = Number(b.planPrice)
+      if (!Number.isFinite(n) || n < 0 || n > 1e9) throw new BadRequest('El precio especial tiene que ser un número mayor o igual a 0')
+      data.planPrice = Math.round(n * 100) / 100
+    }
+  }
+  if ('planIncludedUsers' in b) {
+    if (b.planIncludedUsers == null || b.planIncludedUsers === '') data.planIncludedUsers = null
+    else {
+      const n = Number(b.planIncludedUsers)
+      if (!Number.isInteger(n) || n < 1 || n > 1000) throw new BadRequest('Los usuarios incluidos tienen que ser un entero entre 1 y 1000')
+      data.planIncludedUsers = n
+    }
+  }
+  if ('planNote' in b) {
+    const t = b.planNote == null ? '' : String(b.planNote).trim()
+    if (t.length > 500) throw new BadRequest('La nota no puede superar 500 caracteres')
+    data.planNote = t || null
+  }
+  if (!Object.keys(data).length) throw new BadRequest('No hay cambios para guardar')
+  const reason = assertReason(b.reason, false)
+
+  const before = await prisma.organization.findUnique({ where: { id }, select: PLAN_FIELDS })
+  if (!before) return fail(res, 404, 'Organización no encontrada')
+  const after = await prisma.organization.update({ where: { id }, data, select: PLAN_FIELDS })
+  await logAudit({ req, organizationId: id, action: 'admin.organization.plan_terms', entity: 'organization', entityId: id, before, after, meta: { reason, fields: Object.keys(data) } })
+  success(res, 200, after)
+})
+
 // ── Usuarios ────────────────────────────────────────────────────────────────
 export const users = handler(async (req, res) => success(res, 200, await listUsers(req.query)))
 
