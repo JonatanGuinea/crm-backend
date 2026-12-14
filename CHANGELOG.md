@@ -1,5 +1,15 @@
 # CHANGELOG — crm-backend
 
+## 2026-12-14 — Envío de correos por Resend
+
+Sin cambios de schema. Si está `RESEND_API_KEY`, todos los correos salen por la API de Resend (como en Hermes I); si no, siguen por SMTP (Migadu), igual que antes.
+
+- `email.service.js`: `sendTracked` elige el proveedor. Con Resend usa `POST /emails` (adjuntos en base64, `reply_to` opcional, reintento ante `rate_limit_exceeded`) y guarda el consumo que informa Resend (`x-resend-daily-quota` / `x-resend-monthly-quota`) con `recordProviderUsage`. El panel Sistema → Correos pasa a mostrar ese número.
+- Remitente: `MAIL_FROM_ADDRESS` (dirección del dominio verificado en Resend). Si falta, `SMTP_USER` como antes. El nombre visible sigue saliendo de `EMAIL_FROM` o del nombre de la empresa.
+- Env nuevas: `RESEND_API_KEY`, `MAIL_FROM_ADDRESS`, `MAIL_REPLY_TO` (opcional), `MAIL_ADMIN_TO` (alerta de backup fallido; si falta, `SMTP_USER`).
+- Un error al registrar el consumo ya no hace fallar un envío ni tapa el error real del proveedor.
+- Panel Sistema → Infraestructura: el servicio de correo muestra "Email (Resend)" con el remitente.
+
 ## 2026-12-08 — Condiciones del plan editables desde el panel Sistema
 
 **Schema** (aditivo, `prisma/manual-migrations/2026-12-08-plan-terms.sql`, APLICAR EN PROD ANTES DEL DEPLOY): `Organization.planPrice` (precio mensual especial), `planIncludedUsers` (usuarios incluidos especiales) y `planNote` (nota interna). Null = lo del plan.

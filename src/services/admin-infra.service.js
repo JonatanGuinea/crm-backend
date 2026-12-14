@@ -201,7 +201,9 @@ function servicesStatus(db, backups) {
   return [
     { name: 'PostgreSQL', ok: db.ok, detail: db.ok ? `${db.latencyMs} ms` : db.error },
     { name: 'Supabase Storage (backups y archivos)', ok: backups.ok, detail: backups.ok ? `${backups.files.length} backups en el bucket` : backups.error },
-    { name: 'Email SMTP', ok: !!(env.SMTP_HOST && env.SMTP_USER), detail: env.SMTP_HOST ? 'Configurado (no se verifica la conexión)' : 'Sin configurar' },
+    env.RESEND_API_KEY
+      ? { name: 'Email (Resend)', ok: !!(env.MAIL_FROM_ADDRESS || env.SMTP_USER), detail: env.MAIL_FROM_ADDRESS ? `Remitente ${env.MAIL_FROM_ADDRESS} (no se verifica la conexión)` : 'Falta MAIL_FROM_ADDRESS' }
+      : { name: 'Email SMTP', ok: !!(env.SMTP_HOST && env.SMTP_USER), detail: env.SMTP_HOST ? 'Configurado (no se verifica la conexión)' : 'Sin configurar' },
     { name: 'Cloudflare Turnstile', ok: !!env.TURNSTILE_SECRET_KEY, detail: env.TURNSTILE_SECRET_KEY ? 'Configurado' : 'Sin configurar' },
     { name: 'Tareas programadas (crons)', ok: env.DISABLE_CRONS !== 'true', detail: env.DISABLE_CRONS === 'true' ? 'Desactivadas (DISABLE_CRONS=true)' : 'Activas' },
   ]

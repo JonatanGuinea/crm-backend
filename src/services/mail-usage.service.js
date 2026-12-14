@@ -2,11 +2,10 @@ import prisma from '../config/db.js'
 
 // Registro de correos enviados (panel Sistema → Correos).
 //
-// Hoy el envío es por SMTP de Migadu, que no informa consumo: se cuenta cada envío en la tabla
-// MailUsage, una fila por día ('D:2026-12-08') y otra por mes ('M:2026-12'), con desglose por tipo.
-// Cuando se pase a Resend, guardar lo que informa su API (cabeceras x-resend-daily-quota /
-// x-resend-monthly-quota) con recordProviderUsage(): la tarjeta usa ese número si existe y, si no,
-// el conteo propio.
+// Se cuenta cada envío en la tabla MailUsage, una fila por día ('D:2026-12-08') y otra por mes
+// ('M:2026-12'), con desglose por tipo. Con Resend (RESEND_API_KEY) además se guarda lo que informa
+// su API (cabeceras x-resend-daily-quota / x-resend-monthly-quota) con recordProviderUsage(): la
+// tarjeta usa ese número si existe y, si no, el conteo propio (Migadu no informa consumo).
 //
 // Límites: MAIL_DAILY_LIMIT y MAIL_MONTHLY_LIMIT (vacío o 0 = sin límite). Al pasar el 70 % y el
 // 90 % de alguno se avisa una sola vez por período a los administradores del sistema.
@@ -34,6 +33,7 @@ function limits() {
 }
 
 export function mailProvider() {
+  if (process.env.RESEND_API_KEY) return 'resend'
   const host = (process.env.SMTP_HOST || '').toLowerCase()
   if (host.includes('resend')) return 'resend'
   if (host.includes('migadu')) return 'migadu'

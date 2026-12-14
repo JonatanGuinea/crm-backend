@@ -1,12 +1,21 @@
 import nodemailer from 'nodemailer'
-import { recordMail, setAlertSender } from './mail-usage.service.js'
+import { mailProvider, recordMail, recordProviderUsage, setAlertSender } from './mail-usage.service.js'
 
 const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:5173'
 const BACKEND_URL  = process.env.BACKEND_URL  || `http://localhost:${process.env.PORT || 8000}`
 
+// Proveedor de correo:
+//  - Con RESEND_API_KEY se envía por la API de Resend (como en Hermes I). Así Resend informa
+//    cuánto lleva usado la cuenta (cabeceras x-resend-*-quota) y el panel Sistema → Correos usa
+//    ese número. El remitente es MAIL_FROM_ADDRESS: una dirección del dominio verificado en Resend.
+//  - Sin RESEND_API_KEY, por SMTP (Migadu), desde la cuenta autenticada SMTP_USER.
+// MAIL_REPLY_TO (opcional): adónde llegan las respuestas cuando el remitente solo envía.
+function senderAddress() {
+  return (process.env.MAIL_FROM_ADDRESS || '').trim() || process.env.SMTP_USER
+}
+
 // Remitente de los emails del sistema (recuperación, verificación, invitaciones, alertas).
-// Siempre se envía desde la cuenta autenticada (SMTP_USER), que el servidor SMTP acepta; de
-// EMAIL_FROM se toma solo el nombre visible. Acepta "Nombre <dir>" o solo "Nombre".
+// La dirección sale de senderAddress(); de EMAIL_FROM se toma solo el nombre visible. Acepta "Nombre <dir>" o solo "Nombre".
 // Antes se usaba EMAIL_FROM tal cual: en prod era solo un nombre, sin dirección, y Migadu
 // rechazaba el envío ("550 sender address rejected") → recuperación/verificación/invitaciones fallaban.
 function systemFrom() {
@@ -15,7 +24,7 @@ function systemFrom() {
     ? raw.slice(0, raw.indexOf('<'))
     : (raw.includes('@') ? '' : raw)
   const clean = name.replace(/["']/g, '').trim() || 'DANTEUP CRM'
-  return `${clean} <${process.env.SMTP_USER}>`
+  return `${clean} <${senderAddress()}>`
 }
 
 export async function sendPasswordResetEmail({ to, name, token }) {
@@ -365,16 +374,87 @@ function createTransporter() {
   })
 }
 
-// Todo envío pasa por acá: manda y anota el resultado en el registro de correos (MailUsage).
-async function sendTracked(kind, options) {
-  try {
-    const info = await createTransporter().sendMail(options)
-    await recordMail(kind, true)
-    return info
-  } catch (err) {
-    await recordMail(kind, false)
+const RESEND_URL = (process.env.RESEND_API_URL || 'https://api.resend.com').replace(/\/$/, '')
+
+class ResendError extends Error {
+  constructor(status, name, message) {
+    super(`Resend ${status} ${name}: ${message}`)
+    this.status = status
+    this.code = name
+  }
+}
+
+// Envío por la API de Resend. Devuelve el consumo que informa Resend ({ day, month }).
+// Los adjuntos van en base64 (los Buffer de nodemailer se convierten acá).
+async function sendViaResend(options) {
+  const replyTo = (process.env.MAIL_REPLY_TO || '').trim()
+  const toList = v => (Array.isArray(v) ? v : String(v || '').split(','))
+    .map(s => String(s).trim()).filter(Boolean)
+  const body = {
+    from: options.from,
+    to: toList(options.to),
+    subject: options.subject,
+    html: options.html,
+    ...(options.text ? { text: options.text } : {}),
+    ...(replyTo ? { reply_to: replyTo } : {}),
+    ...(options.attachments?.length ? {
+      attachments: options.attachments.map(a => ({
+        filename: a.filename,
+        content: Buffer.isBuffer(a.content) ? a.content.toString('base64') : Buffer.from(String(a.content)).toString('base64'),
+      })),
+    } : {}),
+  }
+
+  for (let attempt = 1; ; attempt++) {
+    const r = await fetch(`${RESEND_URL}/emails`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(20_000),
+    })
+    if (r.ok) {
+      const num = h => {
+        const v = r.headers.get(h)
+        return v !== null && /^\d+$/.test(v.trim()) ? Number(v) : undefined
+      }
+      const data = await r.json().catch(() => ({}))
+      return { id: data?.id, usage: { day: num('x-resend-daily-quota'), month: num('x-resend-monthly-quota') } }
+    }
+    const e = await r.json().catch(() => null)
+    const err = new ResendError(r.status, e?.name || 'error', e?.message || r.statusText)
+    // Demasiados pedidos por segundo (no es el cupo): esperar y reintentar
+    if (err.code === 'rate_limit_exceeded' && attempt < 3) {
+      const wait = Math.min(Number(r.headers.get('retry-after')) || 1, 5)
+      await new Promise(ok => setTimeout(ok, wait * 1000))
+      continue
+    }
     throw err
   }
+}
+
+// Todo envío pasa por acá: manda y anota el resultado en el registro de correos (MailUsage).
+async function sendTracked(kind, options) {
+  let info
+  try {
+    if (mailProvider() === 'resend') {
+      info = await sendViaResend(options)
+    } else {
+      info = await createTransporter().sendMail(options)
+    }
+  } catch (err) {
+    // Que un problema al contar no tape el error real del envío
+    await recordMail(kind, false).catch(e => console.error('[email] No se pudo registrar el fallo:', e.message))
+    throw err
+  }
+  // Ya salió: un error al contarlo no puede hacer fallar el envío
+  try {
+    // Primero el consumo informado por Resend, así las alertas de recordMail usan el número fresco
+    if (info?.usage) await recordProviderUsage(info.usage)
+    await recordMail(kind, true)
+  } catch (err) {
+    console.error('[email] No se pudo registrar el consumo:', err.message)
+  }
+  return info
 }
 
 export async function sendInvitationEmail({ to, inviteeName, orgName, role, inviteLink, isNewUser }) {
@@ -502,7 +582,7 @@ export async function sendMonthlyReportEmail({ to, ownerName, orgName, year, mon
   const html     = buildReportEmailHtml({ ownerName, orgName, monthStr, filename })
 
   await sendTracked('monthly_report', {
-    from: `${orgName} - Informe mensual <${process.env.SMTP_USER}>`,
+    from: `${orgName} - Informe mensual <${senderAddress()}>`,
     to,
     subject,
     html,
@@ -623,7 +703,7 @@ export async function sendQuoteReminderEmail({ to, clientName, orgName, orgLogo,
   const html    = buildReminderEmailHtml({ clientName, orgName, orgLogoUrl, num, quoteTitle, totalFmt, publicUrl })
 
   await sendTracked('quote_reminder', {
-    from: `${orgName} - Recordatorio <${process.env.SMTP_USER}>`,
+    from: `${orgName} - Recordatorio <${senderAddress()}>`,
     to,
     subject,
     html,
@@ -768,7 +848,7 @@ export async function sendPaymentReminderEmail({
   })
 
   await sendTracked('payment_reminder', {
-    from: `${orgName} - Recordatorio <${process.env.SMTP_USER}>`,
+    from: `${orgName} - Recordatorio <${senderAddress()}>`,
     to,
     subject,
     html,
@@ -906,7 +986,7 @@ export async function sendMembershipReminderEmail({
   })
 
   await sendTracked('membership_reminder', {
-    from: `${orgName} - Recordatorio <${process.env.SMTP_USER}>`,
+    from: `${orgName} - Recordatorio <${senderAddress()}>`,
     to,
     subject,
     html,
@@ -1017,7 +1097,7 @@ export async function sendQuoteExpiredEmail({ to, clientName, orgName, orgLogo, 
   })
 
   await sendTracked('quote_expired', {
-    from: `${orgName} - Presupuesto <${process.env.SMTP_USER}>`,
+    from: `${orgName} - Presupuesto <${senderAddress()}>`,
     to,
     subject,
     html,
@@ -1125,7 +1205,7 @@ export async function sendQuoteEmail({ to, clientName, orgName, orgLogo, quoteId
   const html    = buildEmailHtml({ clientName, orgName, orgLogoUrl, num, quoteTitle, totalFmt, publicUrl, variant, validFmt })
 
   await sendTracked('quote', {
-    from: `${orgName} - Presupuesto <${process.env.SMTP_USER}>`,
+    from: `${orgName} - Presupuesto <${senderAddress()}>`,
     to,
     subject,
     html,
@@ -1135,7 +1215,7 @@ export async function sendQuoteEmail({ to, clientName, orgName, orgLogo, quoteId
 }
 
 export async function sendBackupFailureEmail(errorMessage) {
-  const to      = process.env.SMTP_USER
+  const to      = process.env.MAIL_ADMIN_TO || process.env.SMTP_USER
   const subject = '[DANTEUP CRM] Error en backup automático de base de datos'
   const html    = `<!DOCTYPE html>
 <html lang="es">
