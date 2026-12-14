@@ -50,10 +50,11 @@ async function loadRefs(rows) {
     ids.cash.size ? prisma.cashMovement.findMany({
       where: { id: { in: list('cash') } },
       select: {
-        id: true, type: true, concept: true, amount: true, status: true, date: true, paymentMethod: true, period: true, annulledById: true,
+        id: true, type: true, concept: true, description: true, amount: true, status: true, date: true, paymentMethod: true, period: true, annulledById: true,
         account: { select: { name: true, currency: true } },
         client: { select: { name: true } },
         supplier: { select: { name: true } },
+        quote: { select: { number: true, title: true } },
       },
     }) : [],
     ids.audit.size ? prisma.auditLog.findMany({ where: { id: { in: list('audit') } }, select: { id: true, success: true, statusCode: true, ip: true, meta: true, actorEmail: true } }) : [],
@@ -100,6 +101,8 @@ function describeRef(kind, rec) {
         { label: 'Estado', value: rec.annulledById ? 'annulled' : rec.status, enum: 'cashStatus' },
         rec.client && { label: 'Cliente', value: rec.client.name },
         rec.supplier && { label: 'Proveedor', value: rec.supplier.name },
+        rec.quote && { label: 'Presupuesto', value: `#${pad3(rec.quote.number)} ${rec.quote.title}` },
+        rec.description && { label: 'Descripción', value: rec.description },
         rec.period && { label: 'Período de membresía', value: rec.period },
       ].filter(Boolean),
     }
