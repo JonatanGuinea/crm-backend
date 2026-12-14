@@ -46,6 +46,7 @@ router.get('/explorer/:entity/:id', c.entityRecord)
 router.get('/finance', c.finance)
 
 // Auditoría (solo lectura: no hay rutas de edición ni borrado)
+router.get('/activity', c.activity)
 router.get('/audit', c.audit)
 router.get('/audit/filters', c.auditFilters)
 router.get('/audit/:id', c.auditEvent)

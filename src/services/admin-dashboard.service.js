@@ -144,7 +144,7 @@ export async function getDashboard(period = '30d') {
       orderBy: { createdAt: 'desc' }, take: 6,
       select: { id: true, name: true, email: true, createdAt: true, disabledAt: true, emailVerified: true },
     }),
-    getActivityFeed({ limit: 12 }),
+    getActivityFeed({ limit: 12 }).then(f => f.items),
     getDbStatus(),
     listBackups(),
     prisma.auditLog.count({ where: { action: 'auth.login_failed', createdAt: { gte: new Date(Date.now() - DAY) } } }),

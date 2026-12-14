@@ -105,7 +105,7 @@ export async function getOrganizationDetail(id) {
     prisma.client.findMany({ where: { organizationId: id }, orderBy: { createdAt: 'desc' }, take: 10, select: { id: true, name: true, email: true, company: true, createdAt: true } }),
     prisma.project.findMany({ where: { organizationId: id }, orderBy: { createdAt: 'desc' }, take: 10, select: { id: true, title: true, status: true, createdAt: true, client: { select: { name: true } } } }),
     prisma.quote.findMany({ where: { organizationId: id }, orderBy: { createdAt: 'desc' }, take: 10, select: { id: true, number: true, title: true, status: true, total: true, currency: true, createdAt: true } }),
-    getActivityFeed({ organizationId: id, limit: 30 }),
+    getActivityFeed({ organizationId: id, limit: 10 }),
     prisma.auditLog.findMany({ where: { entity: 'organization', entityId: id }, orderBy: { createdAt: 'desc' }, take: 20 }),
     decorateOrgs([{ ...org, _count: org._count }]),
   ])
@@ -218,7 +218,7 @@ export async function getUserDetail(id) {
   if (!user) return null
   const [[decorated], activity, accesses, adminHistory] = await Promise.all([
     decorateUsers([user]),
-    getActivityFeed({ userId: id, limit: 30 }),
+    getActivityFeed({ userId: id, limit: 10 }),
     prisma.auditLog.findMany({
       where: { OR: [{ actorId: id }, { actorEmail: user.email }], action: { in: ['auth.login', 'auth.logout', 'auth.login_failed'] } },
       orderBy: { createdAt: 'desc' }, take: 30,

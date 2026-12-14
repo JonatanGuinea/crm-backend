@@ -14,6 +14,7 @@ import { getInfra, listBackups, backupHistory } from '../services/admin-infra.se
 import { runDatabaseBackup } from '../services/backup.service.js'
 import { renderExport } from '../services/admin-export.service.js'
 import { getMailUsage } from '../services/mail-usage.service.js'
+import { getActivityFeed } from '../services/admin-activity.service.js'
 
 // El bucket de backups es compartido entre producción y desarrollo: fuera de producción un backup
 // manual subiría la DB de desarrollo como si fuera el backup del día. Se bloquea salvo override explícito.
@@ -161,6 +162,15 @@ export const orphans = handler(async (req, res) => success(res, 200, await findO
 export const finance = handler(async (req, res) => success(res, 200, await getFinance(req.query)))
 
 // ── Auditoría ───────────────────────────────────────────────────────────────
+// Actividad paginada de una empresa o un usuario ("Ver 10 más")
+export const activity = handler(async (req, res) => {
+  const organizationId = req.query.organizationId ? parseId(req.query.organizationId) : undefined
+  const userId = req.query.userId ? parseId(req.query.userId) : undefined
+  if (!organizationId && !userId) throw new BadRequest('Indicá organizationId o userId')
+  const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 10))
+  success(res, 200, await getActivityFeed({ organizationId, userId, limit, before: req.query.before || undefined }))
+})
+
 export const audit = handler(async (req, res) => success(res, 200, await listAudit(req.query)))
 export const auditFilters = handler(async (req, res) => success(res, 200, await auditFacets()))
 export const auditEvent = handler(async (req, res) => {

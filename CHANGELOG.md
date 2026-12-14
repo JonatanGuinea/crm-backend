@@ -1,5 +1,13 @@
 # CHANGELOG — crm-backend
 
+## 2026-12-14 — Panel Sistema: actividad con detalle y paginada
+
+Sin cambios de schema. Requiere el frontend del mismo día (la actividad de empresa y usuario pasa de lista a `{ items, nextBefore }`).
+
+- `admin-activity.service.js`: cada evento trae el registro al que apunta (presupuesto con número, cliente y total; movimiento de caja con monto, cuenta, fecha, medio de pago y estado; proyecto, cliente, tarea) y, si es de auditoría, resultado, código, ruta e IP. Una consulta por tipo, sin N+1.
+- Se ocultan las filas de auditoría exitosas que repiten un evento de historial (mismo tipo y usuario, ±10 s). Los errores se muestran siempre.
+- Paginado con cursor `fecha|id` (hay eventos con el mismo instante por cargas en lote). Detalle de empresa y de usuario traen 10; `GET /api/admin/activity?organizationId|userId&before&limit` trae los siguientes.
+
 ## 2026-12-14 — Envío de correos por Resend
 
 Sin cambios de schema. Si está `RESEND_API_KEY`, todos los correos salen por la API de Resend (como en Hermes I); si no, siguen por SMTP (Migadu), igual que antes.
