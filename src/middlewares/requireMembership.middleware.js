@@ -39,3 +39,11 @@ export const requireMembership = async (req, res, next) => {
     return fail(res, 500, error.message)
   }
 }
+
+// Para rutas con el id de la empresa en la URL (/organizations/:id/...). requireMembership valida la
+// empresa activa del token, no la de la URL: sin este control, el dueño de una empresa podía operar
+// sobre otra. Va siempre después de requireMembership.
+export const requireSameOrganization = (req, res, next) => {
+  if (req.user.isSystemAdmin || req.params.id === req.user.organizationId) return next()
+  return fail(res, 403, 'No perteneces a esta organización')
+}

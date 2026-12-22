@@ -127,7 +127,14 @@ export const getOrganizationBySlug = async (req, res) => {
   try {
     const { slug } = req.params
 
-    const organization = await prisma.organization.findUnique({ where: { slug } })
+    // Solo empresas propias (para el resto, 404: no se revela si existe). La nota interna nunca se envía.
+    const organization = await prisma.organization.findFirst({
+      where: {
+        slug,
+        ...(!req.user.isSystemAdmin && { memberships: { some: { userId: req.user.id, status: 'active' } } }),
+      },
+      omit: { planNote: true },
+    })
 
     if (!organization) {
       return fail(res, 404, 'Organización no encontrada')

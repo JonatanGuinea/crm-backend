@@ -1,5 +1,13 @@
 # CHANGELOG — crm-backend
 
+## 2026-12-22 — Seguridad: aislamiento entre empresas en /organizations
+
+Sin cambios de schema. `requireMembership` valida la empresa activa del token, pero las rutas `/api/organizations/:id/...` operaban sobre el `:id` de la URL: con el id de otra empresa se podían cambiar sus datos y logo, ver y modificar su equipo y sus tareas predeterminadas. `GET /:slug` devolvía cualquier empresa a cualquier usuario con sesión.
+
+- `requireSameOrganization` (nuevo, en `requireMembership.middleware.js`): el `:id` tiene que ser el de la empresa activa, si no 403. Los sysadmins no se bloquean.
+- `GET /api/organizations/:slug`: solo empresas propias (si no, 404) y sin la nota interna.
+- Prueba: `node scripts/test-tenant-isolation.mjs` (solo DB de desarrollo).
+
 ## 2026-12-14 — Panel Sistema: actividad con detalle y paginada
 
 Sin cambios de schema. Requiere el frontend del mismo día (la actividad de empresa y usuario pasa de lista a `{ items, nextBefore }`).
