@@ -1,13 +1,15 @@
 import prisma from '../config/db.js'
-import { effectivePlan, monthlyTotal, todayArg } from '../config/plans.js'
+import { effectivePlan, monthlyTotal, planAccess, todayArg } from '../config/plans.js'
 import { invalidateOrg } from './account-status.service.js'
 import { logAudit } from './audit.service.js'
 import * as mp from './mercadopago.service.js'
+import { runPlanNotices } from './plan-access.service.js'
 
 /* Suscripción de cada empresa a DanteUP, cobrada por Mercado Pago.
    La fuente de verdad es siempre la API de MP: los avisos (webhook), la vuelta del pago y el cron solo
    disparan una sincronización, nunca se confía en lo que traen.
-     authorized        → mpSubscriptionAt: sin vencimiento, avisos ni bloqueo
+     authorized        → mpSubscriptionAt: sin vencimiento, avisos ni bloqueo, salvo que falle el cobro
+                         del mes: aviso, 7 días de gracia y solo lectura hasta que entre el pago
      paused, cancelled → rige paidUntil (un mes desde el último cobro) y después avisos, gracia y solo lectura */
 
 const DAY = 86400000
@@ -18,7 +20,7 @@ export class SubscriptionError extends Error {
 }
 
 const SELECT = {
-  id: true, name: true, trialEndsAt: true, paidUntil: true, planPrice: true, planIncludedUsers: true,
+  id: true, name: true, trialEndsAt: true, paidUntil: true, planGraceUntil: true, planPrice: true, planIncludedUsers: true,
   mpSubscriptionAt: true, mpPlanId: true, mpPreapprovalId: true, mpAmount: true, mpNextPaymentAt: true,
   _count: { select: { memberships: { where: { status: 'active' } } } },
 }
@@ -50,7 +52,8 @@ async function apply(org, pre, { chargedAt, req } = {}) {
       mpSubscriptionAt: active ? org.mpSubscriptionAt ?? new Date() : null,
       mpAmount: active ? pre.auto_recurring?.transaction_amount ?? org.mpAmount : null,
       mpNextPaymentAt: active && pre.next_payment_date ? new Date(pre.next_payment_date) : null,
-      ...(active !== was && { planGraceUntil: null, planNotice: null }),
+      // Al cortarse se conserva la gracia en curso: si MP pausa tras un cobro fallido, no arranca otra
+      ...(active && !was && { planGraceUntil: null, planNotice: null }),
     },
   })
   invalidateOrg(org.id)
@@ -82,10 +85,12 @@ export async function syncSubscription(orgId, { preapprovalId, chargedAt, req } 
 
 // Devuelve el enlace de Mercado Pago para suscribirse
 export async function startSubscription(orgId, req) {
-  const org = await syncSubscription(orgId, { req })
-  if (org.mpSubscriptionAt) throw new SubscriptionError(409, 'El plan ya está activo.')
+  let org = await syncSubscription(orgId, { req })
+  if (org.mpSubscriptionAt && planAccess(org).state === 'active') throw new SubscriptionError(409, 'El plan ya está activo.')
   const amount = totalOf(org)
   if (amount <= 0) throw new SubscriptionError(400, 'Tu plan es sin cargo: no hace falta activarlo.')
+  // Falló el cobro del mes: se corta y se paga con una suscripción nueva (otra tarjeta)
+  if (org.mpSubscriptionAt) org = await cancelSubscription(orgId, req)
   // Pausada por falta de cobro: se reemplaza por una nueva
   if (org.mpPreapprovalId) await mp.cancelPreapproval(org.mpPreapprovalId)
 
@@ -142,13 +147,18 @@ export async function updateSubscriptionAmount(orgId) {
 /* Aviso de Mercado Pago. MP casi siempre manda solo «payment»: el cobro de una suscripción se reconoce
    por point_of_interaction.transaction_data.subscription_id. */
 export async function handleNotification(topic, dataId) {
-  let preapprovalId, chargedAt
+  let preapprovalId, chargedAt, rejected
   if (topic === 'payment') {
     const p = await mp.getPayment(dataId)
     preapprovalId = p.point_of_interaction?.transaction_data?.subscription_id
     if (p.status === 'approved') chargedAt = p.date_approved ?? p.date_created
+    rejected = p.status === 'rejected'
   } else if (topic === 'subscription_preapproval') preapprovalId = dataId
-  else if (topic === 'subscription_authorized_payment') preapprovalId = (await mp.getAuthorizedPayment(dataId)).preapproval_id
+  else if (topic === 'subscription_authorized_payment') {
+    const ap = await mp.getAuthorizedPayment(dataId)
+    preapprovalId = ap.preapproval_id
+    rejected = ap.payment?.status === 'rejected'
+  }
   if (!preapprovalId) return
   preapprovalId = String(preapprovalId)
 
@@ -161,7 +171,10 @@ export async function handleNotification(topic, dataId) {
     const ref = org ? null : (await mp.getPlan(planId)).external_reference
     if (ref) org = await prisma.organization.findUnique({ where: { id: String(ref) }, select: { id: true } })
   }
-  if (org) await syncSubscription(org.id, { preapprovalId, chargedAt })
+  if (!org) return
+  const synced = await syncSubscription(org.id, { preapprovalId, chargedAt })
+  // Falló el cobro del mes: se avisa en el momento (mismo interruptor que los demás avisos)
+  if (rejected && synced?.mpPreapprovalId === preapprovalId && process.env.PLAN_NOTICES === 'on') await runPlanNotices({ orgIds: [org.id], chargeFailed: true })
 }
 
 // Cron: por si se perdió un aviso. Devuelve las empresas que no se pudieron consultar.

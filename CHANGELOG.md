@@ -1,5 +1,11 @@
 # CHANGELOG — crm-backend
 
+## 2026-12-22 — Mercado Pago: reintento cuando limita las consultas
+
+Sin cambios de schema. En el primer pago real, MP mandó varios avisos en el mismo segundo y respondió 429 a nuestras consultas: la activación quedaba esperando el reintento del aviso o el cron horario. `mercadopago.service.js` ahora espera y reintenta hasta 3 veces ante un 429.
+
+**Falla el cobro del mes** (requiere el frontend del mismo día): con la suscripción activa no sale ningún aviso de vencimiento. Si MP rechaza el cobro, en el momento se avisa al dueño (correo y campanita) y a los sysadmins, y corren 7 días de gracia; después, solo lectura hasta que entre el pago. Antes se esperaba a que MP pausara la suscripción. Si el aviso de MP no llega, el cron lo detecta a los 2 días. El dueño puede pagar con otra tarjeta: se corta la suscripción que falló y se abre una nueva. Sale solo con `PLAN_NOTICES=on`.
+
 ## 2026-12-22 — Seguridad: aislamiento entre empresas en /organizations
 
 Sin cambios de schema. `requireMembership` valida la empresa activa del token, pero las rutas `/api/organizations/:id/...` operaban sobre el `:id` de la URL: con el id de otra empresa se podían cambiar sus datos y logo, ver y modificar su equipo y sus tareas predeterminadas. `GET /:slug` devolvía cualquier empresa a cualquier usuario con sesión.

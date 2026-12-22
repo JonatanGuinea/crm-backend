@@ -1,5 +1,5 @@
 // Prueba de la suscripción por Mercado Pago contra la DB de DESARROLLO (nunca contra producción).
-// Uso: node scripts/test-plan-subscription.mjs [activar|cortes|eliminar] (sin nada, todo; por partes se pueden correr a la vez)
+// Uso: node scripts/test-plan-subscription.mjs [activar|fallos|cortes|eliminar] (sin nada, todo; por partes se pueden correr a la vez)
 // Mercado Pago y Resend son servidores falsos locales: no cobra ni envía nada.
 import 'dotenv/config'
 import http from 'http'
@@ -11,7 +11,7 @@ if (process.env.NODE_ENV === 'production' || /postgres-index-redundant/.test(pro
 }
 
 const plans = {}, pres = {}, payments = {}, mails = []
-let mpDown = false, seq = 0
+let mpDown = false, limited = 0, seq = 0
 const part = process.argv[2], runs = p => !part || part === p
 const fake = http.createServer((req, res) => {
   let raw = ''
@@ -21,6 +21,7 @@ const fake = http.createServer((req, res) => {
     const send = (d, s = 200) => { res.writeHead(d ? s : 404, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(d || { message: 'not found' })) }
     if (a === 'emails') { mails.push(body); return send({ id: 'x' }) }
     if (mpDown) return send({ message: 'caído' }, 500)
+    if (limited > 0) { limited--; return send({ message: 'local_rate_limited' }, 429) }
     if (a === 'preapproval_plan') {
       if (req.method === 'POST') { const id = `${tag}-plan${++seq}`; plans[id] = { id, status: 'active', init_point: `https://mp.test/${id}`, ...body }; return send(plans[id], 201) }
       if (req.method === 'PUT') { Object.assign(plans[b], body); for (const p of Object.values(pres)) if (p.preapproval_plan_id === b && body.auto_recurring) p.auto_recurring = { ...body.auto_recurring } }
@@ -110,7 +111,8 @@ try {
   ok(await hook('payment', charge(preL)) === 500, 'si no se puede confirmar → 500 para que reintente')
   mpDown = false
   const payId = charge(preL)
-  ok((await Promise.all([hook('payment', payId), hook('payment', payId)])).every(s => s === 200), 'cobro aprobado (dos avisos a la vez) → 200')
+  limited = 3
+  ok((await Promise.all([hook('payment', payId), hook('payment', payId)])).every(s => s === 200), 'cobro aprobado (dos avisos a la vez, con MP limitando las consultas) → 200')
   let o = await get(locked.id)
   ok(o.mpSubscriptionAt && o.mpPreapprovalId === preL && o.paidUntil > D(26) && o.paidUntil < D(31), 'queda activa y cubierta por un mes')
   ok((await call('POST', '/clients', tL, { name: 'Reactivada' })).body?.code !== 'PLAN_READONLY', 'se reactiva en el momento')
@@ -138,6 +140,52 @@ try {
   const amt = `/admin/organizations/${locked.id}/subscription/amount`
   ok((await call('POST', amt, tL)).status === 403 && (await call('POST', amt, tA)).status === 200 && pres[preL].auto_recurring.transaction_amount === 20000, 'solo un sysadmin lo actualiza')
 
+  }
+
+  if (runs('fallos')) {
+  console.log('Falla el cobro del mes')
+  await prisma.organization.update({ where: { id: trial.id }, data: { trialEndsAt: D(4), planGraceUntil: null, planNotice: null, mpPlanId: null, mpPreapprovalId: null, mpSubscriptionAt: null, paidUntil: null } })
+  await call('POST', S, tT)
+  const preT = subscribe((await get(trial.id)).mpPlanId)
+  await hook('subscription_preapproval', preT)
+  mails.length = 0
+  const access = async id => planAccess(await get(id))
+  const T = (data) => prisma.organization.update({ where: { id: trial.id }, data })
+  await runPlanNotices({ orgIds: [trial.id], chargeFailed: true })
+  ok(mails.length === 0, 'cobro rechazado con el mes todavía cubierto → no avisa')
+  await T({ mpSubscriptionAt: D(-40), trialEndsAt: D(-5), paidUntil: D(-1) })
+  await runPlanNotices({ orgIds: [trial.id] })
+  ok(mails.length === 0 && (await access(trial.id)).state === 'active', 'día del cobro, sin rechazo → ningún aviso')
+  await hook('payment', charge(preT, 'rejected'))
+  ok(mails.length === 0, 'con los avisos apagados, el rechazo no manda nada')
+  process.env.PLAN_NOTICES = 'on'
+  const bad = charge(preT, 'rejected')
+  await Promise.all([hook('payment', bad), hook('payment', bad)])
+  await hook('payment', charge(preT, 'rejected'))
+  let a = await access(trial.id)
+  ok(mails.length === 2 && mails.some(m => /No pudimos cobrar/.test(m.subject)) && mails.some(m => /Falló el cobro/.test(m.subject)), 'falla el cobro del mes → un solo aviso (cliente y sysadmins), aunque MP reintente')
+  ok(a.state === 'grace' && a.kind === 'subscription' && +a.graceUntil === +D(7), 'y arrancan 7 días de gracia')
+  await T({ planGraceUntil: D(-1), paidUntil: D(-9) })
+  ok((await access(trial.id)).state === 'readonly', 'termina la gracia sin pago → solo lectura')
+  await hook('payment', charge(preT))
+  a = await access(trial.id)
+  ok(a.state === 'active' && a.kind === 'subscription', 'entra el pago → se normaliza sola')
+  await T({ paidUntil: D(-3), planGraceUntil: null, planNotice: null })
+  mails.length = 0
+  await runPlanNotices({ orgIds: [trial.id] })
+  ok(mails.length === 2 && (await access(trial.id)).state === 'grace', 'si no llega el aviso de MP, se detecta a los 2 días')
+  pres[preT].status = 'paused'
+  await hook('subscription_preapproval', preT)
+  await runPlanNotices({ orgIds: [trial.id] })
+  a = await access(trial.id)
+  ok(mails.length === 2 && a.kind === 'paid' && +a.graceUntil === +D(7), 'si después MP la pausa → no repite el aviso ni reinicia la gracia')
+  pres[preT].status = 'authorized'
+  await T({ mpSubscriptionAt: D(-40), mpPreapprovalId: preT })
+  ok((await call('POST', S, tT)).status === 200 && pres[preT].status === 'cancelled' && !plans[(await get(trial.id)).mpPlanId].auto_recurring.free_trial, 'pagar con otra tarjeta: corta la que falló y cobra en el momento')
+  const preN = subscribe((await get(trial.id)).mpPlanId)
+  await hook('payment', charge(preN))
+  ok((await access(trial.id)).state === 'active', 'y queda al día')
+  delete process.env.PLAN_NOTICES
   }
 
   if (runs('cortes')) {

@@ -1,5 +1,5 @@
 import prisma from '../config/db.js'
-import { ACCESS_FIELDS, GRACE_DAYS, SUPPORT, effectivePlan, monthlyTotal, planAccess, todayArg } from '../config/plans.js'
+import { ACCESS_FIELDS, GRACE_DAYS, SUPPORT, effectivePlan, monthlyTotal, planAccess, subscriptionCovered, subscriptionOverdue, todayArg } from '../config/plans.js'
 import { invalidateOrg } from './account-status.service.js'
 import { mpEnabled } from './mercadopago.service.js'
 import { sendPlanNoticeEmail, sendPlanEndedAdminEmail } from './plan-email.service.js'
@@ -10,7 +10,8 @@ import { sendPlanNoticeEmail, sendPlanEndedAdminEmail } from './plan-email.servi
      end      → último día o ya vencido: arranca la gracia y se avisa también a los sysadmins
      readonly → terminó la gracia (solo campanita)
    El dueño recibe correo y campanita; los administradores, campanita. Cada etapa sale una sola vez:
-   Con suscripción activa en Mercado Pago (mpSubscriptionAt) no se envía ninguno.
+   Con suscripción activa en Mercado Pago (mpSubscriptionAt) no se envía ninguno, salvo que falle el
+   cobro del mes: ahí sale «end» (no pudimos cobrar, 7 días de gracia) y después «readonly».
    Organization.planNotice guarda «vencimiento:etapa» y se reserva de forma atómica antes de enviar. */
 
 const DAY = 86400000
@@ -27,6 +28,7 @@ function stageFor(a) {
 }
 
 function bellText(stage, a, graceUntil) {
+  if (a.kind === 'subscription' && stage === 'end') return ['No se pudo cobrar tu plan', `Mercado Pago no pudo hacer el cobro del mes. Tenés acceso completo hasta el ${fmtDay(graceUntil)}: revisá la tarjeta o pagá con otra desde «Mi plan».`]
   const what = a.kind === 'paid' ? 'El plan' : 'La prueba gratis'
   const verb = a.kind === 'paid' ? 'Renová' : 'Activá'
   if (stage === '7d') return [`${what} termina en ${a.daysLeft} días`, `Vence el ${fmtDay(a.endsAt)}. ${verb} el plan para seguir usando DanteUP sin cortes.`]
@@ -35,13 +37,13 @@ function bellText(stage, a, graceUntil) {
   return ['Tu empresa está en modo solo lectura', 'Podés ver todos tus datos, pero no crear ni modificar. Se reactiva al activar el plan.']
 }
 
+// chargeFailed: Mercado Pago acaba de rechazar el cobro del mes (sin el aviso de MP, se detecta a los 2 días).
 // skipIds: empresas cuya suscripción no se pudo consultar recién; se reintentan en la próxima corrida
-export async function runPlanNotices({ orgIds, skipIds = [] } = {}) {
+export async function runPlanNotices({ orgIds, skipIds = [], chargeFailed = false } = {}) {
   const orgs = await prisma.organization.findMany({
     where: {
       status: 'active',
-      mpSubscriptionAt: null,
-      OR: [{ trialEndsAt: { not: null } }, { paidUntil: { not: null } }],
+      OR: [{ trialEndsAt: { not: null } }, { paidUntil: { not: null } }, { mpSubscriptionAt: { not: null } }],
       id: { notIn: skipIds, ...(orgIds && { in: orgIds }) },
     },
     select: {
@@ -52,16 +54,21 @@ export async function runPlanNotices({ orgIds, skipIds = [] } = {}) {
   })
   for (const org of orgs) {
     try {
-      await noticeFor(org)
+      await noticeFor(org, chargeFailed)
     } catch (err) {
       console.error(`[plan] Error avisando a la empresa ${org.id}:`, err.message)
     }
   }
 }
 
-async function noticeFor(org) {
-  const access = planAccess(org)
-  if (access.state === 'free' || access.kind === 'subscription') return
+async function noticeFor(org, chargeFailed) {
+  let access = planAccess(org)
+  if (access.state === 'free') return
+  if (access.kind === 'subscription' && access.state === 'active') {
+    const ends = subscriptionCovered(org)
+    if (Number(org.planPrice ?? 1) === 0 || ends >= todayArg() || !(chargeFailed || subscriptionOverdue(org))) return
+    access = { ...access, state: 'grace', endsAt: new Date(ends) }
+  }
   const stage = stageFor(access)
   if (!stage) return
 
@@ -74,9 +81,9 @@ async function noticeFor(org) {
     : access.graceUntil
   const planNotice = `${day(access.endsAt)}:${stage}`
 
-  // Reserva atómica: si otro proceso ya avisó, o en el medio se activó la suscripción, no se envía
+  // Reserva atómica: si otro proceso ya avisó, o en el medio se activó la suscripción o entró el cobro, no se envía
   const { count } = await prisma.organization.updateMany({
-    where: { id: org.id, planNotice: org.planNotice, trialEndsAt: org.trialEndsAt, paidUntil: org.paidUntil, mpSubscriptionAt: null },
+    where: { id: org.id, planNotice: org.planNotice, trialEndsAt: org.trialEndsAt, paidUntil: org.paidUntil, mpSubscriptionAt: org.mpSubscriptionAt },
     data: { planNotice, ...(stage === 'end' && { planGraceUntil: graceUntil }) },
   })
   if (count === 0) return

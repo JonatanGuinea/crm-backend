@@ -8,13 +8,21 @@ const api = () => (process.env.NODE_ENV !== 'production' && process.env.MP_API_U
 
 export const mpEnabled = () => !!(process.env.MP_ACCESS_TOKEN && process.env.MP_WEBHOOK_SECRET)
 
-async function mp(method, path, body) {
+// Al cobrar, MP manda varios avisos juntos y limita las consultas seguidas (429): se espera y se reintenta
+const RETRY_MS = [1000, 2000, 4000]
+
+async function mp(method, path, body, attempt = 0) {
   const r = await fetch(api() + path, {
     method,
     headers: { Authorization: `Bearer ${process.env.MP_ACCESS_TOKEN}`, 'Content-Type': 'application/json' },
     body: body && JSON.stringify(body),
     signal: AbortSignal.timeout(15_000),
   })
+  if (r.status === 429 && attempt < RETRY_MS.length) {
+    await r.body?.cancel()
+    await new Promise(ok => setTimeout(ok, RETRY_MS[attempt] + Math.random() * 1000))
+    return mp(method, path, body, attempt + 1)
+  }
   const data = await r.json().catch(() => ({}))
   if (!r.ok) throw Object.assign(new Error(`MP ${method} ${path}: ${r.status} ${data.message || ''}`), { mpStatus: r.status })
   return data

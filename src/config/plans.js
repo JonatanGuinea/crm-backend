@@ -80,6 +80,7 @@ export const ACCESS_FIELDS = { trialEndsAt: true, paidUntil: true, planGraceUnti
 /* Estado de acceso según la prueba y los pagos. Vence en la fecha más lejana de las dos (inclusive).
      free     → sin control: no tiene prueba ni pagos cargados, o su precio acordado es 0
      active   → vigente. Con suscripción activa en Mercado Pago (kind «subscription») no vence
+                mientras se cobre: solo pasa a gracia si falló el cobro del mes y ya se avisó
      grace    → venció, sigue con acceso completo
      readonly → terminó la gracia: puede ver, no puede crear ni editar
    La gracia empieza cuando se avisa (planGraceUntil lo fija el aviso), así nadie queda en
@@ -90,6 +91,13 @@ export function planAccess(org) {
   const free = { state: 'free', kind: null, endsAt: null, daysLeft: null, graceUntil: null, graceDaysLeft: null }
   if (org?.mpSubscriptionAt) {
     const covered = Math.max(trial ?? 0, paid ?? 0) // hasta dónde llega lo ya cubierto, si se cancela
+    const ends = subscriptionCovered(org)
+    const g = org.planGraceUntil ? new Date(org.planGraceUntil).getTime() : 0
+    // Al entrar el cobro, lo cubierto pasa la fecha de gracia y esta deja de contar
+    if (g > ends && Number(org.planPrice ?? 1) !== 0) {
+      const left = Math.round((g - todayArg()) / DAY)
+      return { state: left >= 0 ? 'grace' : 'readonly', kind: 'subscription', endsAt: new Date(ends), daysLeft: 0, graceUntil: new Date(g), graceDaysLeft: Math.max(0, left), coveredUntil: null }
+    }
     return { ...free, state: 'active', kind: 'subscription', coveredUntil: covered >= todayArg() ? new Date(covered) : null }
   }
   if (trial == null && paid == null) return free
@@ -109,15 +117,21 @@ export function planAccess(org) {
   return { ...base, state: graceDaysLeft >= 0 ? 'grace' : 'readonly', graceDaysLeft: Math.max(0, graceDaysLeft) }
 }
 
+// Último día cubierto con suscripción (medianoche UTC): el alta, la prueba o el último cobro
+export function subscriptionCovered(org) {
+  const since = new Date(new Date(org.mpSubscriptionAt).getTime() - 3 * 60 * 60 * 1000).setUTCHours(0, 0, 0, 0)
+  return Math.max(since, ...[org.trialEndsAt, org.paidUntil].filter(Boolean).map(d => new Date(d).getTime()))
+}
+export const subscriptionOverdue = org => subscriptionCovered(org) < todayArg() - 2 * DAY
+
 // Suscripción de Mercado Pago para mostrar. overdue: MP todavía no pudo hacer el cobro que correspondía
 // (2 días de margen). amountDue: precio vigente, si no coincide con lo que cobra MP.
 export function subscriptionInfo(org, total) {
   const active = !!org?.mpSubscriptionAt
   if (!active) return { active }
-  const covered = Math.max(...[org.mpSubscriptionAt, org.trialEndsAt, org.paidUntil].filter(Boolean).map(d => new Date(d).getTime()))
   const amount = org.mpAmount == null ? null : Number(org.mpAmount)
   return {
     active, amount, since: org.mpSubscriptionAt, nextPaymentAt: org.mpNextPaymentAt,
-    overdue: covered < todayArg() - 2 * DAY, amountDue: amount != null && amount !== total ? total : null,
+    overdue: subscriptionOverdue(org) || planAccess(org).state !== 'active', amountDue: amount != null && amount !== total ? total : null,
   }
 }

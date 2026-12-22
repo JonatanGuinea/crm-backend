@@ -53,14 +53,21 @@ function buildHtml({ kicker, title, paragraphs, boxLabel, boxValue, buttonLabel,
 
 export async function sendPlanNoticeEmail({ to, name, orgName, stage, kind, daysLeft, endedAlready, endsAt, graceUntil, monthlyTotal, support, online }) {
   const trial = kind === 'trial'
+  const failed = kind === 'subscription' // falló el cobro del mes
   const the   = trial ? 'Tu prueba gratis' : 'Tu plan'
   const what  = trial ? 'La prueba gratis' : 'El plan'
   const verb  = trial ? 'activar' : 'renovar'
   const when  = stage === 'end' ? (endedAlready ? 'terminó' : 'termina hoy')
     : stage === '1d' ? 'termina mañana' : `termina en ${daysLeft} días`
-  const title = `${the} de DANTEUP ${when}`
+  const title = failed ? 'No pudimos cobrar tu plan de DANTEUP' : `${the} de DANTEUP ${when}`
 
-  const paragraphs = stage === 'end'
+  const paragraphs = failed
+    ? [
+        `Hola, ${esc(name)}. Mercado Pago no pudo hacer el cobro de este mes del plan de ${bold(orgName)}.`,
+        `Tenés 7 días de gracia: seguís usando todo hasta el ${bold(day(graceUntil))}. Después vas a poder entrar y ver tus datos, pero no crear ni modificar hasta que se haga el pago.`,
+        'Revisá que la tarjeta esté vigente y tenga saldo, por si Mercado Pago vuelve a intentarlo, o pagá con otra tarjeta desde el botón. Si el pago ya se hizo, no tenés que hacer nada.',
+      ]
+    : stage === 'end'
     ? [
         `Hola, ${esc(name)}. ${what} de ${bold(orgName)} ${endedAlready ? 'terminó' : 'termina hoy,'} el ${bold(day(endsAt))}.`,
         `No se corta nada de golpe: seguís usando todo hasta el ${bold(day(graceUntil))}. Después vas a poder entrar y ver tus datos, pero no crear ni modificar hasta ${verb} el plan.`,
@@ -85,7 +92,7 @@ export async function sendPlanNoticeEmail({ to, name, orgName, stage, kind, days
     html: buildHtml({
       kicker: 'Tu plan', title, paragraphs,
       boxLabel: 'Plan mensual', boxValue: `${ars(monthlyTotal)} por mes`,
-      buttonLabel: online ? `${trial ? 'Activar' : 'Renovar'} el plan` : `Quiero ${verb} el plan`, buttonUrl,
+      buttonLabel: failed && online ? 'Revisar mi plan' : online ? `${trial ? 'Activar' : 'Renovar'} el plan` : `Quiero ${verb} el plan`, buttonUrl,
       footer: `Consultas: ${esc(support.email)} · ${esc(support.hours)}`,
     }),
   })
@@ -94,16 +101,17 @@ export async function sendPlanNoticeEmail({ to, name, orgName, stage, kind, days
 
 export async function sendPlanEndedAdminEmail({ to, orgId, orgName, ownerName, ownerEmail, kind, endsAt, graceUntil, monthlyTotal }) {
   const what = kind === 'trial' ? 'la prueba gratis' : 'el plan pago'
+  const failed = kind === 'subscription'
   await sendTracked('system_alert', {
     from: systemFrom(),
     to,
-    subject: `[DANTEUP] Vence ${what} de ${orgName}`,
+    subject: failed ? `[DANTEUP] Falló el cobro de ${orgName}` : `[DANTEUP] Vence ${what} de ${orgName}`,
     html: buildHtml({
-      kicker: 'Panel Sistema', title: `${esc(orgName)}: vence ${what}`,
+      kicker: 'Panel Sistema', title: failed ? `${esc(orgName)}: falló el cobro del mes` : `${esc(orgName)}: vence ${what}`,
       paragraphs: [
-        `Vencimiento: ${bold(day(endsAt))}. Tiene acceso completo hasta el ${bold(day(graceUntil))}; después pasa a solo lectura.`,
+        `${failed ? 'Cubierto hasta el' : 'Vencimiento:'} ${bold(day(endsAt))}. Tiene acceso completo hasta el ${bold(day(graceUntil))}; después pasa a solo lectura.`,
         `Dueño: ${bold(ownerName)} (${esc(ownerEmail)}).`,
-        'Cuando active la suscripción en Mercado Pago, se habilita sola.',
+        failed ? 'Cuando entre el pago en Mercado Pago, se normaliza sola.' : 'Cuando active la suscripción en Mercado Pago, se habilita sola.',
       ],
       boxLabel: 'A cobrar', boxValue: `${ars(monthlyTotal)} por mes`,
       buttonLabel: 'Abrir la empresa en el panel', buttonUrl: `${FRONTEND_URL}/admin/organizations/${orgId}`,
