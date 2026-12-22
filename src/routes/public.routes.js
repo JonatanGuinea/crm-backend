@@ -5,8 +5,11 @@ import { buildPdf } from '../utils/buildPdf.js'
 import { notify } from '../services/notifications.service.js'
 import { syncQuoteMovements } from '../services/finances.service.js'
 import { applyDefaultTasks } from '../services/default-tasks.service.js'
+import { mercadoPagoWebhook } from '../controllers/plan.controller.js'
 
 const router = Router()
+
+router.post('/mercadopago', mercadoPagoWebhook)
 
 // La validez incluye el día de validUntil; vence desde el día siguiente (hora Argentina).
 // Cubre el intervalo hasta que el cron pase el presupuesto a "expired".

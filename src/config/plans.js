@@ -51,11 +51,73 @@ export function effectivePlan(org) {
   return { ...base, monthlyPrice, includedUsers, includes, customPrice, customUsers, catalogPrice: base.monthlyPrice, catalogUsers: base.includedUsers }
 }
 
+// Total por mes: plan + usuarios adicionales
+export function monthlyTotal(plan, activeUsers) {
+  const extra = Math.max(0, activeUsers - plan.includedUsers)
+  return Math.round((plan.monthlyPrice + extra * plan.extraUserPrice) * 100) / 100
+}
+
+const DAY = 86400000
+
+// Hoy en Argentina, como medianoche UTC (mismo formato que trialEndsAt / paidUntil)
+export function todayArg() {
+  const arg = new Date(Date.now() - 3 * 60 * 60 * 1000)
+  return Date.UTC(arg.getUTCFullYear(), arg.getUTCMonth(), arg.getUTCDate())
+}
+
 // Prueba gratis: vigente hasta trialEndsAt inclusive, días contados en hora de Argentina.
 export function trialInfo(trialEndsAt) {
   if (!trialEndsAt) return null
-  const arg = new Date(Date.now() - 3 * 60 * 60 * 1000)
-  const today = Date.UTC(arg.getUTCFullYear(), arg.getUTCMonth(), arg.getUTCDate())
-  const daysLeft = Math.round((new Date(trialEndsAt).getTime() - today) / 86400000)
+  const daysLeft = Math.round((new Date(trialEndsAt).getTime() - todayArg()) / DAY)
   return { endsAt: trialEndsAt, daysLeft: Math.max(0, daysLeft), active: daysLeft >= 0 }
+}
+
+export const GRACE_DAYS = 7
+
+// Campos de Organization que necesita planAccess()
+export const ACCESS_FIELDS = { trialEndsAt: true, paidUntil: true, planGraceUntil: true, planPrice: true, mpSubscriptionAt: true }
+
+/* Estado de acceso según la prueba y los pagos. Vence en la fecha más lejana de las dos (inclusive).
+     free     → sin control: no tiene prueba ni pagos cargados, o su precio acordado es 0
+     active   → vigente. Con suscripción activa en Mercado Pago (kind «subscription») no vence
+     grace    → venció, sigue con acceso completo
+     readonly → terminó la gracia: puede ver, no puede crear ni editar
+   La gracia empieza cuando se avisa (planGraceUntil lo fija el aviso), así nadie queda en
+   solo lectura sin haber recibido el correo, aunque los crons hayan estado apagados. */
+export function planAccess(org) {
+  const trial = org?.trialEndsAt ? new Date(org.trialEndsAt).getTime() : null
+  const paid = org?.paidUntil ? new Date(org.paidUntil).getTime() : null
+  const free = { state: 'free', kind: null, endsAt: null, daysLeft: null, graceUntil: null, graceDaysLeft: null }
+  if (org?.mpSubscriptionAt) {
+    const covered = Math.max(trial ?? 0, paid ?? 0) // hasta dónde llega lo ya cubierto, si se cancela
+    return { ...free, state: 'active', kind: 'subscription', coveredUntil: covered >= todayArg() ? new Date(covered) : null }
+  }
+  if (trial == null && paid == null) return free
+  if (org.planPrice != null && Number(org.planPrice) === 0) return free
+
+  const today = todayArg()
+  const kind = paid != null && paid >= (trial ?? -Infinity) ? 'paid' : 'trial'
+  const ends = kind === 'paid' ? paid : trial
+  const daysLeft = Math.round((ends - today) / DAY)
+  // Una gracia de un vencimiento anterior no cuenta
+  const g = org.planGraceUntil ? new Date(org.planGraceUntil).getTime() : null
+  const grace = g != null && g > ends ? g : null
+  const base = { kind, endsAt: new Date(ends), daysLeft: Math.max(0, daysLeft), graceUntil: grace && new Date(grace), graceDaysLeft: null }
+  if (daysLeft >= 0) return { ...base, state: 'active' }
+  if (grace == null) return { ...base, state: 'grace', graceDaysLeft: GRACE_DAYS }
+  const graceDaysLeft = Math.round((grace - today) / DAY)
+  return { ...base, state: graceDaysLeft >= 0 ? 'grace' : 'readonly', graceDaysLeft: Math.max(0, graceDaysLeft) }
+}
+
+// Suscripción de Mercado Pago para mostrar. overdue: MP todavía no pudo hacer el cobro que correspondía
+// (2 días de margen). amountDue: precio vigente, si no coincide con lo que cobra MP.
+export function subscriptionInfo(org, total) {
+  const active = !!org?.mpSubscriptionAt
+  if (!active) return { active }
+  const covered = Math.max(...[org.mpSubscriptionAt, org.trialEndsAt, org.paidUntil].filter(Boolean).map(d => new Date(d).getTime()))
+  const amount = org.mpAmount == null ? null : Number(org.mpAmount)
+  return {
+    active, amount, since: org.mpSubscriptionAt, nextPaymentAt: org.mpNextPaymentAt,
+    overdue: covered < todayArg() - 2 * DAY, amountDue: amount != null && amount !== total ? total : null,
+  }
 }

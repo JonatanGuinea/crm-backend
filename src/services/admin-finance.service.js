@@ -134,7 +134,7 @@ export async function getFinance(query) {
     },
     platformRevenue: {
       available: false,
-      reason: 'DanteUP no registra cobros de planes en la base: Organization.plan es solo un dato. Para ver ingresos propios hace falta integrar un sistema de suscripciones (ej. Mercado Pago) y su modelo de pagos.',
+      reason: 'Los cobros de los planes están en Mercado Pago: acá todavía no se guarda el detalle de cada pago. El estado de cada suscripción se ve en el detalle de la empresa.',
     },
     notes: [
       'Presupuestado: suma de presupuestos no borrador según su estado; no es dinero cobrado.',

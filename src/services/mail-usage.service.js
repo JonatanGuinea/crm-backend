@@ -20,6 +20,7 @@ export const MAIL_KINDS = {
   invitation:          'Invitaciones',
   monthly_report:      'Informe mensual',
   quote:               'Presupuestos',
+  plan_notice:         'Vencimiento de prueba o plan',
   quote_reminder:      'Recordatorio de presupuesto',
   quote_expired:       'Presupuesto vencido',
   payment_reminder:    'Recordatorio de cuota',

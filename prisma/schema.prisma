@@ -78,6 +78,17 @@ model Organization {
   suspendedReason      String?
   // Prueba gratis («Mi plan»): último día de la prueba (fecha a medianoche UTC). Null = sin prueba.
   trialEndsAt          DateTime?
+  // Último día cubierto por un cobro de Mercado Pago (medianoche UTC). Null = sin cobros.
+  paidUntil            DateTime?
+  // Suscripción activa en Mercado Pago (services/plan-subscription.service.js): sin vencimiento, avisos ni bloqueo.
+  mpSubscriptionAt     DateTime?
+  mpPlanId             String?
+  mpPreapprovalId      String?
+  mpAmount             Decimal?  @db.Decimal(15, 2) // lo que cobra MP por mes
+  mpNextPaymentAt      DateTime?
+  // Último día de gracia: lo fija el aviso de vencimiento (services/plan-access.service.js). Después, solo lectura.
+  planGraceUntil       DateTime?
+  planNotice           String?   // último aviso enviado, «AAAA-MM-DD:etapa» (evita duplicados)
   // Condiciones especiales del plan (panel Sistema). Null = las del catálogo (src/config/plans.js).
   planPrice            Decimal?  @db.Decimal(15, 2)
   planIncludedUsers    Int?

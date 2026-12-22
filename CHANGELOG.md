@@ -8,6 +8,22 @@ Sin cambios de schema. `requireMembership` valida la empresa activa del token, p
 - `GET /api/organizations/:slug`: solo empresas propias (si no, 404) y sin la nota interna.
 - Prueba: `node scripts/test-tenant-isolation.mjs` (solo DB de desarrollo).
 
+## 2026-12-22 — Fin de la prueba gratis y suscripción por Mercado Pago
+
+**Schema** (aditivo, `prisma/manual-migrations/2026-12-22-plan-access.sql`, APLICAR EN PROD ANTES DEL DEPLOY): `Organization.paidUntil`, `planGraceUntil`, `planNotice`, `mpSubscriptionAt`, `mpPlanId`, `mpPreapprovalId`, `mpAmount` y `mpNextPaymentAt`.
+
+**Variables**: `MP_ACCESS_TOKEN` y `MP_WEBHOOK_SECRET`. Sin las dos el cobro queda apagado y «Activar el plan» ofrece el contacto de soporte. Webhook en MP: `https://api.danteup.com/api/public/mercadopago`, eventos «Pagos» y «Planes y suscripciones». `PLAN_NOTICES=on` prende los avisos de vencimiento: sin esa variable no sale ninguno y nadie pasa a solo lectura.
+
+- `config/plans.js` → `planAccess(org)`: `free` (sin prueba ni pagos, o precio 0: sin control), `active`, `grace` (7 días con acceso completo) y `readonly`. La gracia corre desde que se avisa, no desde el vencimiento.
+- `services/plan-access.service.js`: cron cada hora, de 9 a 20 h. Correo al dueño y campanita a dueño y admins a los 7 días, 1 día y al vencer; al vencer también correo a los sysadmins. En planes pagos no se manda el de 7 días. Cada aviso sale una vez; si el correo falla se reintenta.
+- `requireMembership`: en `readonly` toda escritura responde 403 con `code: 'PLAN_READONLY'` (salvo marcar avisos como leídos). Los sysadmins no se bloquean. Los presupuestos públicos siguen funcionando para los clientes finales.
+- `services/plan-subscription.service.js` + `mercadopago.service.js`: un plan de MP por empresa, solo tarjeta, cobro mensual. Si se activa durante la prueba, el primer cobro es al terminar. Con la suscripción autorizada no hay avisos, vencimiento ni bloqueo; pausada o cancelada, rige lo ya pagado y después avisos y gracia. Todo se confirma contra la API de MP: webhook, vuelta del pago y cron horario solo disparan la sincronización.
+- `POST /api/organizations/current/subscription` (enlace de pago), `/sync` y `DELETE` (cancelar): solo el dueño, también en solo lectura.
+- `POST /api/admin/organizations/:id/subscription/amount` (sysadmin): lleva el monto de MP al precio vigente. No se cambia solo.
+- Eliminar una empresa cancela antes su suscripción; si MP no responde, no se elimina.
+- `GET /api/organizations/current/access`: estado para el cartel del front.
+- Prueba: `node scripts/test-plan-access.mjs` (solo DB de desarrollo, correos simulados).
+
 ## 2026-12-14 — Panel Sistema: actividad con detalle y paginada
 
 Sin cambios de schema. Requiere el frontend del mismo día (la actividad de empresa y usuario pasa de lista a `{ items, nextBefore }`).

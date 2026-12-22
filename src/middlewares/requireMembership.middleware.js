@@ -1,6 +1,11 @@
 import prisma from '../config/db.js'
 import { fail } from '../utils/response.js'
-import { getOrgStatus } from '../services/account-status.service.js'
+import { getOrgAccount } from '../services/account-status.service.js'
+
+// Con el plan vencido la empresa queda en solo lectura. Lo único que se puede seguir modificando
+// son los avisos propios (marcar como leído), que no son datos del negocio, y activar el plan.
+const READ_METHODS = ['GET', 'HEAD', 'OPTIONS']
+const READONLY_ALLOWED = /^\/api\/notifications(\/|$)|^\/api\/quotes\/[^/]+\/renewal-read$|^\/api\/organizations\/current\/subscription(\/sync)?$/
 
 export const requireMembership = async (req, res, next) => {
   try {
@@ -27,8 +32,20 @@ export const requireMembership = async (req, res, next) => {
     }
 
     // Empresa suspendida desde el panel Sistema: sus miembros no pueden operar
-    if (await getOrgStatus(organizationId) === 'suspended') {
+    const account = await getOrgAccount(organizationId)
+    if (account?.status === 'suspended') {
       return fail(res, 403, 'Esta organización está suspendida. Contactá al soporte de DanteUP.')
+    }
+
+    if (account?.access.state === 'readonly' && !READ_METHODS.includes(req.method)
+      && !READONLY_ALLOWED.test(req.originalUrl.split('?')[0])) {
+      return res.status(403).json({
+        error: account.access.kind === 'paid'
+          ? 'El plan de la empresa venció: por ahora podés ver tus datos, pero no modificarlos.'
+          : 'La prueba gratis terminó: por ahora podés ver tus datos, pero no modificarlos.',
+        code: 'PLAN_READONLY',
+        data: null,
+      })
     }
 
     req.membership = membership

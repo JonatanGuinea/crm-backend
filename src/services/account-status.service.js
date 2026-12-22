@@ -1,4 +1,5 @@
 import prisma from '../config/db.js'
+import { ACCESS_FIELDS, planAccess } from '../config/plans.js'
 
 /* Estado de cuenta en tiempo real, con caché corta en memoria.
    El JWT dura 24 h: sin esta verificación, deshabilitar un usuario, quitarle el rol de
@@ -25,11 +26,12 @@ export async function getUserStatus(userId) {
   return value
 }
 
-export async function getOrgStatus(orgId) {
+// { status, access }: suspensión y acceso según el plan (ver planAccess en config/plans.js)
+export async function getOrgAccount(orgId) {
   const hit = cached(orgs, orgId)
   if (hit !== undefined) return hit
-  const o = await prisma.organization.findUnique({ where: { id: orgId }, select: { status: true } })
-  const value = o ? o.status : null
+  const o = await prisma.organization.findUnique({ where: { id: orgId }, select: { status: true, ...ACCESS_FIELDS } })
+  const value = o ? { status: o.status, access: planAccess(o) } : null
   orgs.set(orgId, { value, exp: Date.now() + TTL_MS })
   return value
 }

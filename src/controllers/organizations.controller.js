@@ -1,3 +1,4 @@
+import { stopBeforeDelete } from '../services/plan-subscription.service.js'
 import prisma from '../config/db.js'
 import { success, fail } from '../utils/response.js'
 import { seedDefaultCategories } from './financial-categories.controller.js'
@@ -207,6 +208,14 @@ export const deleteOrganization = async (req, res) => {
 
     const org = await prisma.organization.findUnique({ where: { id } })
     if (!org) return fail(res, 404, 'Organización no encontrada')
+
+    // Primero se corta la suscripción: borrada la empresa, Mercado Pago seguiría cobrando
+    try {
+      await stopBeforeDelete(id)
+    } catch (err) {
+      console.error('[mp] No se borró la empresa', id, err.message)
+      return fail(res, 502, 'No se pudo cancelar la suscripción en Mercado Pago, así que no se eliminó la organización. Probá de nuevo.')
+    }
 
     // Cascade manual en orden de dependencias
     await prisma.$executeRawUnsafe(`DELETE FROM "CashMovement"           WHERE "orgId" = $1`, id)

@@ -1,5 +1,5 @@
 import prisma from '../config/db.js'
-import { effectivePlan, trialInfo } from '../config/plans.js'
+import { ACCESS_FIELDS, effectivePlan, planAccess, trialInfo, monthlyTotal, subscriptionInfo } from '../config/plans.js'
 import { BadRequest, parsePage, parseRange, oneOf, parseId, parseSearch, paginated } from '../utils/admin-params.js'
 import { getActivityFeed, lastActivityBy } from './admin-activity.service.js'
 
@@ -49,7 +49,7 @@ export function orgOrderBy(query) {
 
 const ORG_SELECT = {
   id: true, name: true, slug: true, plan: true, status: true, suspendedAt: true, suspendedReason: true,
-  defaultCurrency: true, createdAt: true,
+  defaultCurrency: true, createdAt: true, ...ACCESS_FIELDS, mpAmount: true, mpNextPaymentAt: true,
   owner: { select: { id: true, name: true, email: true } },
   _count: { select: { clients: true, projects: true, quotes: true, products: true } },
 }
@@ -64,6 +64,7 @@ async function decorateOrgs(orgs) {
   for (const g of team) (t[g.organizationId] ||= { active: 0, invited: 0, disabled: 0 })[g.status] = g._count._all
   return orgs.map(({ _count, ...o }) => ({
     ...o,
+    access: planAccess(o),
     team: t[o.id] || { active: 0, invited: 0, disabled: 0 },
     clients: _count.clients, projects: _count.projects, quotes: _count.quotes, products: _count.products,
     lastActivityAt: last[o.id] || null,
@@ -92,7 +93,7 @@ export async function getOrganizationDetail(id) {
     select: {
       ...ORG_SELECT,
       cuit: true, email: true, phone: true, website: true, address: true, city: true, province: true, updatedAt: true,
-      trialEndsAt: true, planPrice: true, planIncludedUsers: true, planNote: true,
+      planIncludedUsers: true, planNote: true,
       _count: { select: { clients: true, projects: true, quotes: true, products: true, tasks: true, cashMovements: true, stockMovements: true, clientMemberships: true, suppliers: true } },
       memberships: {
         orderBy: { createdAt: 'asc' },
@@ -117,7 +118,8 @@ export async function getOrganizationDetail(id) {
       name: plan.name, monthlyPrice: plan.monthlyPrice, includedUsers: plan.includedUsers, extraUserPrice: plan.extraUserPrice,
       customPrice: plan.customPrice, customUsers: plan.customUsers, catalogPrice: plan.catalogPrice, catalogUsers: plan.catalogUsers,
       activeUsers: memberships.filter(m => m.status === 'active').length,
-      trial: trialInfo(org.trialEndsAt), note: org.planNote,
+      trial: trialInfo(org.trialEndsAt), access: planAccess(org), note: org.planNote,
+      subscription: subscriptionInfo(org, monthlyTotal(plan, memberships.filter(m => m.status === 'active').length)),
     },
     team: decorated.team,
     lastActivityAt: decorated.lastActivityAt,

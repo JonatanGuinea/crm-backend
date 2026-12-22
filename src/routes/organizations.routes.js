@@ -12,7 +12,7 @@ import {
   uploadOrgLogo
 } from '../controllers/organizations.controller.js'
 import { upload } from '../middlewares/upload.middleware.js'
-import { getMyPlan } from '../controllers/plan.controller.js'
+import { getMyPlan, getMyAccess, activatePlan, syncPlan, cancelPlan } from '../controllers/plan.controller.js'
 
 import {
   inviteUser,
@@ -34,6 +34,10 @@ const router = Router()
 router.get('/', auth, getOrganizations)
 // «Mi plan» del perfil: antes de '/:slug' para que no lo capture
 router.get('/current/plan', auth, requireMembership, requireRole('owner', 'admin'), getMyPlan)
+router.get('/current/access', auth, requireMembership, getMyAccess)
+router.post('/current/subscription', auth, requireMembership, requireRole('owner'), activatePlan)
+router.post('/current/subscription/sync', auth, requireMembership, requireRole('owner'), syncPlan)
+router.delete('/current/subscription', auth, requireMembership, requireRole('owner'), cancelPlan)
 router.get('/:slug', auth, getOrganizationBySlug)
 
 router.post('/', auth, createOrganization)

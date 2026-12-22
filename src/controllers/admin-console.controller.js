@@ -14,6 +14,8 @@ import { getInfra, listBackups, backupHistory } from '../services/admin-infra.se
 import { runDatabaseBackup } from '../services/backup.service.js'
 import { renderExport } from '../services/admin-export.service.js'
 import { getMailUsage } from '../services/mail-usage.service.js'
+import { SubscriptionError, updateSubscriptionAmount } from '../services/plan-subscription.service.js'
+import { mpEnabled } from '../services/mercadopago.service.js'
 import { getActivityFeed } from '../services/admin-activity.service.js'
 
 // El bucket de backups es compartido entre producción y desarrollo: fuera de producción un backup
@@ -65,7 +67,13 @@ export const setOrganizationStatus = handler(async (req, res) => {
 
 // ── Plan DanteUP de la empresa: prueba gratis y condiciones especiales ───────
 // Body (todo opcional, null = quitar / volver al catálogo): trialEndsAt 'AAAA-MM-DD', planPrice, planIncludedUsers, planNote, reason
-const PLAN_FIELDS = { id: true, name: true, trialEndsAt: true, planPrice: true, planIncludedUsers: true, planNote: true }
+function parseDay(v, message) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v))
+  const d = m && new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]))
+  if (!d || d.getUTCDate() !== +m[3]) throw new BadRequest(message)
+  return d
+}
+const PLAN_FIELDS = { id: true, name: true, trialEndsAt: true, planPrice: true, planIncludedUsers: true, planNote: true, paidUntil: true, planGraceUntil: true, mpSubscriptionAt: true }
 export const setOrganizationPlanTerms = handler(async (req, res) => {
   const id = parseId(req.params.id)
   const b = req.body || {}
@@ -73,10 +81,7 @@ export const setOrganizationPlanTerms = handler(async (req, res) => {
   if ('trialEndsAt' in b) {
     if (b.trialEndsAt == null || b.trialEndsAt === '') data.trialEndsAt = null
     else {
-      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(b.trialEndsAt))
-      const d = m && new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]))
-      if (!d || d.getUTCDate() !== +m[3]) throw new BadRequest('Fecha de fin de prueba inválida (AAAA-MM-DD)')
-      data.trialEndsAt = d
+      data.trialEndsAt = parseDay(b.trialEndsAt, 'Fecha de fin de prueba inválida (AAAA-MM-DD)')
     }
   }
   if ('planPrice' in b) {
@@ -105,9 +110,27 @@ export const setOrganizationPlanTerms = handler(async (req, res) => {
 
   const before = await prisma.organization.findUnique({ where: { id }, select: PLAN_FIELDS })
   if (!before) return fail(res, 404, 'Organización no encontrada')
+  // Fecha nueva de prueba = vencimiento nuevo: la gracia y los avisos empiezan de cero
+  if ('trialEndsAt' in data && data.trialEndsAt?.getTime() !== before.trialEndsAt?.getTime()) Object.assign(data, { planGraceUntil: null, planNotice: null })
   const after = await prisma.organization.update({ where: { id }, data, select: PLAN_FIELDS })
+  invalidateOrg(id)
   await logAudit({ req, organizationId: id, action: 'admin.organization.plan_terms', entity: 'organization', entityId: id, before, after, meta: { reason, fields: Object.keys(data) } })
   success(res, 200, after)
+})
+
+// ── Suscripción de Mercado Pago: lleva el monto que cobra MP al precio vigente ──
+export const updateSubscription = handler(async (req, res) => {
+  const id = parseId(req.params.id)
+  if (!mpEnabled()) return fail(res, 503, 'Mercado Pago no está configurado')
+  try {
+    const { before, after } = await updateSubscriptionAmount(id)
+    await logAudit({ req, organizationId: id, action: 'admin.organization.subscription_amount', entity: 'organization', entityId: id, before: { amount: before }, after: { amount: after } })
+    success(res, 200, { amount: after })
+  } catch (err) {
+    if (err instanceof SubscriptionError) return fail(res, err.status, err.message)
+    if (err.mpStatus) return fail(res, 502, 'Mercado Pago rechazó el cambio de monto')
+    throw err
+  }
 })
 
 // ── Usuarios ────────────────────────────────────────────────────────────────

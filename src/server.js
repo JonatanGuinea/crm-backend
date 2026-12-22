@@ -7,6 +7,8 @@ import { getMonthlyReportData } from './services/report.service.js'
 import { buildMonthlyReportPdf } from './utils/buildReportPdf.js'
 import { sendMonthlyReportEmail, sendQuoteReminderEmail, sendPaymentReminderEmail, sendQuoteExpiredEmail } from './services/email.service.js'
 import { runDatabaseBackup } from './services/backup.service.js'
+import { runPlanNotices } from './services/plan-access.service.js'
+import { syncAllSubscriptions } from './services/plan-subscription.service.js'
 import { syncAllMemberships, sendMembershipReminders } from './services/memberships.service.js'
 
 dotenv.config({ override: true })
@@ -309,6 +311,27 @@ async function runMemberships() {
   }
 }
 
+// Pone al día las suscripciones de Mercado Pago y manda los avisos de vencimiento.
+// Los avisos, solo en horario diurno de Argentina.
+async function runPlanAccess() {
+  let skipIds = []
+  try {
+    skipIds = await syncAllSubscriptions()
+  } catch (err) {
+    console.error('[cron] Error en suscripciones:', err.message)
+    return
+  }
+  // Interruptor: sin PLAN_NOTICES=on no sale ningún aviso y, sin aviso, nadie pasa a solo lectura
+  if (process.env.PLAN_NOTICES !== 'on') return
+  const hourArg = new Date(Date.now() - 3 * 60 * 60 * 1000).getUTCHours()
+  if (hourArg < 9 || hourArg >= 20) return
+  try {
+    await runPlanNotices({ skipIds })
+  } catch (err) {
+    console.error('[cron] Error en avisos de plan:', err.message)
+  }
+}
+
 prisma.$connect()
   .then(() => {
     console.log('PostgreSQL conectado')
@@ -331,6 +354,8 @@ prisma.$connect()
       runPaymentReminders()
       runMemberships()
       runQuoteExpiration()
+      runPlanAccess()
+      setInterval(runPlanAccess,              60 * 60 * 1000) // cada hora (avisos: 9 a 20 h)
       setInterval(runTimeAlerts,          6  * 60 * 60 * 1000) // cada 6 horas
       setInterval(runQuoteExpiration,         60 * 60 * 1000) // cada hora
       setInterval(runMemberships,         6  * 60 * 60 * 1000) // cada 6 horas

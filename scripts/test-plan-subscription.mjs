@@ -1,0 +1,197 @@
+// Prueba de la suscripción por Mercado Pago contra la DB de DESARROLLO (nunca contra producción).
+// Uso: node scripts/test-plan-subscription.mjs [activar|cortes|eliminar] (sin nada, todo; por partes se pueden correr a la vez)
+// Mercado Pago y Resend son servidores falsos locales: no cobra ni envía nada.
+import 'dotenv/config'
+import http from 'http'
+import crypto from 'crypto'
+import jwt from 'jsonwebtoken'
+
+if (process.env.NODE_ENV === 'production' || /postgres-index-redundant/.test(process.env.DATABASE_URL || '')) {
+  console.error('Esta prueba modifica datos: no se corre contra producción.'); process.exit(1)
+}
+
+const plans = {}, pres = {}, payments = {}, mails = []
+let mpDown = false, seq = 0
+const part = process.argv[2], runs = p => !part || part === p
+const fake = http.createServer((req, res) => {
+  let raw = ''
+  req.on('data', c => { raw += c })
+  req.on('end', () => {
+    const body = raw ? JSON.parse(raw) : null, u = new URL(req.url, 'http://x'), [, a, b, c] = u.pathname.split('/')
+    const send = (d, s = 200) => { res.writeHead(d ? s : 404, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(d || { message: 'not found' })) }
+    if (a === 'emails') { mails.push(body); return send({ id: 'x' }) }
+    if (mpDown) return send({ message: 'caído' }, 500)
+    if (a === 'preapproval_plan') {
+      if (req.method === 'POST') { const id = `${tag}-plan${++seq}`; plans[id] = { id, status: 'active', init_point: `https://mp.test/${id}`, ...body }; return send(plans[id], 201) }
+      if (req.method === 'PUT') { Object.assign(plans[b], body); for (const p of Object.values(pres)) if (p.preapproval_plan_id === b && body.auto_recurring) p.auto_recurring = { ...body.auto_recurring } }
+      return send(plans[b])
+    }
+    if (a === 'preapproval' && b === 'search') return send({ results: Object.values(pres).filter(p => p.preapproval_plan_id === u.searchParams.get('preapproval_plan_id')) })
+    if (a === 'preapproval') { if (req.method === 'PUT') Object.assign(pres[b], body); return send(pres[b]) }
+    if (a === 'v1' && b === 'payments') return send(payments[c])
+    send(null)
+  })
+})
+const tag = `mpprueba${process.pid}x${Date.now()}`
+await new Promise(ok => fake.listen(0, ok))
+const fakeUrl = `http://localhost:${fake.address().port}`
+Object.assign(process.env, { MP_API_URL: fakeUrl, MP_ACCESS_TOKEN: 'prueba', MP_WEBHOOK_SECRET: 'secreto-prueba', RESEND_API_KEY: 'prueba-local', RESEND_API_URL: fakeUrl + '/emails', MAIL_FROM_ADDRESS: 'prueba@example.test' })
+
+const { default: app } = await import('../src/app.js')
+const { default: prisma } = await import('../src/config/db.js')
+const { todayArg, planAccess, subscriptionInfo } = await import('../src/config/plans.js')
+const { runPlanNotices } = await import('../src/services/plan-access.service.js')
+const { syncSubscription } = await import('../src/services/plan-subscription.service.js')
+
+let pass = 0, failN = 0
+const ok = (cond, msg) => { if (cond) { pass++; console.log('  ✓', msg) } else { failN++; console.log('  ✗', msg) } }
+const D = n => new Date(todayArg() + n * 86400000)
+const srv = app.listen(0)
+const base = `http://localhost:${srv.address().port}/api`
+const call = async (method, p, token, body) => {
+  const r = await fetch(base + p, { method, headers: { Authorization: 'Bearer ' + token, ...(body && { 'Content-Type': 'application/json' }) }, body: body && JSON.stringify(body) })
+  return { status: r.status, body: await r.json().catch(() => null) }
+}
+const hook = async (type, id, secret = 'secreto-prueba') => {
+  const ts = Date.now(), v1 = crypto.createHmac('sha256', secret).update(`id:${id};request-id:r1;ts:${ts};`).digest('hex')
+  return (await fetch(`${base}/public/mercadopago?data.id=${id}&type=${type}`, { method: 'POST', headers: { 'x-signature': `ts=${ts},v1=${v1}`, 'x-request-id': 'r1', 'Content-Type': 'application/json' }, body: JSON.stringify({ type, data: { id } }) })).status
+}
+const subscribe = (planId, extra = {}) => {
+  const id = `${tag}-pre${++seq}`
+  pres[id] = { id, status: 'authorized', preapproval_plan_id: planId, auto_recurring: { transaction_amount: plans[planId].auto_recurring.transaction_amount }, next_payment_date: D(30).toISOString(), summarized: {}, ...extra }
+  return id
+}
+const charge = (preId, status = 'approved') => {
+  const id = String(9e9 + ++seq)
+  payments[id] = { id, status, date_approved: new Date().toISOString(), point_of_interaction: { transaction_data: { subscription_id: preId } } }
+  return id
+}
+
+let owner, member
+const orgIds = []
+const get = id => prisma.organization.findUnique({ where: { id } })
+try {
+  owner = await prisma.user.create({ data: { name: 'Dueño', email: `${tag}-d@example.test`, password: 'x' } })
+  member = await prisma.user.create({ data: { name: 'Admin', email: `${tag}-a@example.test`, password: 'x' } })
+  const mk = async (name, data) => {
+    const o = await prisma.organization.create({ data: { name, slug: `${tag}-${name.toLowerCase()}`, ownerId: owner.id, ...data } })
+    orgIds.push(o.id)
+    await prisma.organizationMembership.createMany({ data: [{ userId: owner.id, organizationId: o.id, role: 'owner', status: 'active' }, { userId: member.id, organizationId: o.id, role: 'admin', status: 'active' }] })
+    return o
+  }
+  const sign = (u, org, role) => jwt.sign({ uid: u.id, org, role }, process.env.JWT_SECRET, { expiresIn: '10m' })
+  const [locked, trial, gone, zero] = await Promise.all([
+    mk('Bloqueada', { trialEndsAt: D(-20), planGraceUntil: D(-1) }), mk('EnPrueba', { trialEndsAt: D(4) }), mk('Borrada', { trialEndsAt: D(0) }), mk('SinCargo', { planPrice: 0 }),
+  ])
+  const S = '/organizations/current/subscription'
+  const tL = sign(owner, locked.id, 'owner'), tT = sign(owner, trial.id, 'owner'), tG = sign(owner, gone.id, 'owner')
+
+  if (runs('activar')) {
+  console.log('Activar')
+  ok((await call('POST', S, sign(member, trial.id, 'admin'))).status === 403, 'un administrador no puede activar')
+  ok((await call('POST', S, sign(owner, zero.id, 'owner'))).status === 400, 'plan sin cargo → no crea suscripción')
+  const url = (await call('POST', S, tL)).body.data?.url
+  const planL = (await get(locked.id)).mpPlanId
+  ok(url === plans[planL]?.init_point && plans[planL].auto_recurring.transaction_amount === 16263.69 && !plans[planL].auto_recurring.free_trial, 'en solo lectura puede activar: cobra ya el precio del plan')
+  ok((await call('POST', S, tL)).body.data.url === url && Object.keys(plans).length === 1, 'tocar de nuevo reusa el mismo enlace')
+  ok((await call('POST', S + '/sync', tL)).body.data.active === false, 'volver sin suscribirse no activa nada')
+  await call('POST', S, tT)
+  const planT = (await get(trial.id)).mpPlanId
+  ok(plans[planT].auto_recurring.free_trial?.frequency === 5, 'en prueba (faltan 4 días): primer cobro al día siguiente del fin')
+  mpDown = true
+  ok((await call('POST', S, tL)).status === 502, 'Mercado Pago caído → error claro')
+  mpDown = false
+
+  console.log('Avisos de Mercado Pago')
+  const preL = subscribe(planL)
+  ok(await hook('payment', charge(preL), 'otra-clave') === 401 && !(await get(locked.id)).mpSubscriptionAt, 'firma falsa → 401 y no cambia nada')
+  ok(await hook('payment', '123') === 200, 'pago inexistente (simulador) → 200')
+  mpDown = true
+  ok(await hook('payment', charge(preL)) === 500, 'si no se puede confirmar → 500 para que reintente')
+  mpDown = false
+  const payId = charge(preL)
+  ok((await Promise.all([hook('payment', payId), hook('payment', payId)])).every(s => s === 200), 'cobro aprobado (dos avisos a la vez) → 200')
+  let o = await get(locked.id)
+  ok(o.mpSubscriptionAt && o.mpPreapprovalId === preL && o.paidUntil > D(26) && o.paidUntil < D(31), 'queda activa y cubierta por un mes')
+  ok((await call('POST', '/clients', tL, { name: 'Reactivada' })).body?.code !== 'PLAN_READONLY', 'se reactiva en el momento')
+  ok(await prisma.auditLog.count({ where: { organizationId: locked.id, action: 'plan.subscription_on' } }) === 1, 'una sola activación en la auditoría')
+  ok((await call('POST', S, tL)).status === 409, 'activar de nuevo → 409')
+  const dup = subscribe(planL)
+  await hook('payment', charge(dup))
+  ok(pres[dup].status === 'cancelled' && pres[preL].status === 'authorized' && (await get(locked.id)).mpPreapprovalId === preL, 'segunda suscripción → se cancela la repetida')
+
+  console.log('Sin correos con suscripción activa')
+  const preT = subscribe(planT)
+  ok((await call('POST', S + '/sync', tT)).body.data.active === true, 'al volver de Mercado Pago se activa, aunque no llegue el aviso')
+  await prisma.organization.updateMany({ where: { id: { in: [trial.id, locked.id] } }, data: { trialEndsAt: D(-5) } })
+  await runPlanNotices({ orgIds: [trial.id, locked.id] })
+  ok(mails.length === 0, 'con la prueba vencida y suscripción activa → ningún correo')
+  ok(subscriptionInfo({ mpSubscriptionAt: D(-10), trialEndsAt: D(-5) }, 1).overdue && !subscriptionInfo({ mpSubscriptionAt: D(-10), trialEndsAt: D(-1) }, 1).overdue, 'cobro atrasado: se marca a los 2 días')
+
+  console.log('Monto')
+  const admin = await prisma.user.findFirst({ where: { isSystemAdmin: true, disabledAt: null } })
+  const tA = jwt.sign({ uid: admin.id, org: null, role: null }, process.env.JWT_SECRET, { expiresIn: '10m' })
+  await prisma.organization.update({ where: { id: locked.id }, data: { planPrice: 20000 } })
+  await syncSubscription(locked.id)
+  ok((await call('GET', `/admin/organizations/${locked.id}`, tA)).body.data.danteupPlan.subscription.amountDue === 20000, 'cambio de precio: el panel marca la diferencia')
+  ok(plans[planL].auto_recurring.transaction_amount === 16263.69, 'no se cambia solo en Mercado Pago')
+  const amt = `/admin/organizations/${locked.id}/subscription/amount`
+  ok((await call('POST', amt, tL)).status === 403 && (await call('POST', amt, tA)).status === 200 && pres[preL].auto_recurring.transaction_amount === 20000, 'solo un sysadmin lo actualiza')
+
+  }
+
+  if (runs('cortes')) {
+  console.log('Cortes')
+  await prisma.organization.updateMany({ where: { id: { in: [locked.id, trial.id] } }, data: { trialEndsAt: D(-5), planGraceUntil: null, planNotice: null, mpPlanId: null, mpPreapprovalId: null, mpSubscriptionAt: null, paidUntil: null } })
+  mails.length = 0
+  await Promise.all([call('POST', S, tL), call('POST', S, tT)])
+  const [planL, planT] = (await Promise.all([get(locked.id), get(trial.id)])).map(o => o.mpPlanId)
+  const preL = subscribe(planL), preT = subscribe(planT)
+  await Promise.all([hook('payment', charge(preL)), hook('subscription_preapproval', preT)])
+  let o
+  ok((await call('DELETE', S, sign(member, locked.id, 'admin'))).status === 403, 'un administrador no puede cancelar')
+  ok((await call('DELETE', S, tL)).status === 200 && pres[preL].status === 'cancelled' && plans[planL].status === 'cancelled', 'el dueño cancela: se corta en Mercado Pago')
+  o = await get(locked.id)
+  ok(!o.mpSubscriptionAt && planAccess(o).kind === 'paid' && planAccess(o).state === 'active', 'conserva lo ya pagado')
+  await call('POST', S, tL)
+  const planL2 = (await get(locked.id)).mpPlanId
+  ok(planL2 !== planL && plans[planL2].auto_recurring.free_trial?.frequency > 20, 'si vuelve a activar, no paga dos veces el mismo mes')
+  await prisma.organization.update({ where: { id: locked.id }, data: { mpPlanId: 'otro' } })
+  plans.otro = { ...plans[planL2], id: 'otro' }
+  const late = subscribe(planL2)
+  await hook('subscription_preapproval', late)
+  ok((await get(locked.id)).mpPreapprovalId === late, 'suscripción con un enlace anterior → se asigna a su empresa')
+  pres[preT].status = 'paused'
+  await hook('subscription_preapproval', preT)
+  await runPlanNotices({ orgIds: [trial.id] })
+  o = await get(trial.id)
+  ok(!o.mpSubscriptionAt && planAccess(o).state === 'grace' && +o.planGraceUntil === +D(7), 'Mercado Pago la pausa por falta de pago → aviso y 7 días de gracia')
+  ok(mails.length === 2 && mails[0].html.includes('/profile#mi-plan'), 'recién ahí sale el correo (cliente y sysadmins), con enlace a Mi plan')
+  ok((await call('POST', S, tT)).status === 200 && pres[preT].status === 'cancelled', 'pausada: activar la reemplaza por una nueva')
+  }
+
+  if (runs('eliminar')) {
+  console.log('Eliminar empresa')
+  await call('POST', S, tG)
+  const preG = subscribe((await get(gone.id)).mpPlanId)
+  await syncSubscription(gone.id)
+  mpDown = true
+  ok((await call('DELETE', `/organizations/${gone.id}`, tG)).status === 502 && await get(gone.id), 'si Mercado Pago no responde, no se elimina')
+  mpDown = false
+  ok((await call('DELETE', `/organizations/${gone.id}`, tG)).status === 200 && pres[preG].status === 'cancelled', 'al eliminarla se corta la suscripción')
+  }
+} catch (err) {
+  failN++; console.error('ERROR', err)
+} finally {
+  // Solo lo creado por esta corrida
+  await Promise.all(orgIds.map(async id => {
+    await prisma.auditLog.deleteMany({ where: { organizationId: id } })
+    for (const m of ['notification', 'client', 'organizationMembership']) await prisma[m].deleteMany({ where: { organizationId: id } })
+    await prisma.organization.deleteMany({ where: { id } }).catch(e => console.error('No se pudo borrar la empresa de prueba', id, e.message))
+  }))
+  for (const u of [owner, member]) if (u) await prisma.user.delete({ where: { id: u.id } }).catch(e => console.error('No se pudo borrar el usuario de prueba', u.id, e.message))
+  console.log(`\n${pass} bien, ${failN} mal`)
+  await prisma.$disconnect()
+  srv.close(); fake.close()
+  process.exit(failN ? 1 : 0)
+}

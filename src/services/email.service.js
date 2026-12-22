@@ -18,7 +18,7 @@ function senderAddress() {
 // La dirección sale de senderAddress(); de EMAIL_FROM se toma solo el nombre visible. Acepta "Nombre <dir>" o solo "Nombre".
 // Antes se usaba EMAIL_FROM tal cual: en prod era solo un nombre, sin dirección, y Migadu
 // rechazaba el envío ("550 sender address rejected") → recuperación/verificación/invitaciones fallaban.
-function systemFrom() {
+export function systemFrom() {
   const raw  = (process.env.EMAIL_FROM || '').trim()
   const name = raw.includes('<')
     ? raw.slice(0, raw.indexOf('<'))
@@ -433,7 +433,7 @@ async function sendViaResend(options) {
 }
 
 // Todo envío pasa por acá: manda y anota el resultado en el registro de correos (MailUsage).
-async function sendTracked(kind, options) {
+export async function sendTracked(kind, options) {
   let info
   try {
     if (mailProvider() === 'resend') {
