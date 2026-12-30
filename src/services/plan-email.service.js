@@ -1,3 +1,4 @@
+import { GRACE_DAYS, READONLY_DAYS } from '../config/plans.js'
 import { sendTracked, systemFrom } from './email.service.js'
 
 /* Correos de vencimiento de la prueba gratis o del plan (los dispara plan-access.service.js). */
@@ -51,7 +52,7 @@ function buildHtml({ kicker, title, paragraphs, boxLabel, boxValue, buttonLabel,
 </html>`
 }
 
-export async function sendPlanNoticeEmail({ to, name, orgName, stage, kind, daysLeft, endedAlready, endsAt, graceUntil, monthlyTotal, support, online }) {
+export async function sendPlanNoticeEmail({ to, name, orgName, stage, kind, daysLeft, endedAlready, endsAt, graceUntil, readonlyUntil, monthlyTotal, support, online }) {
   const trial = kind === 'trial'
   const failed = kind === 'subscription' // falló el cobro del mes
   const the   = trial ? 'Tu prueba gratis' : 'Tu plan'
@@ -59,18 +60,25 @@ export async function sendPlanNoticeEmail({ to, name, orgName, stage, kind, days
   const verb  = trial ? 'activar' : 'renovar'
   const when  = stage === 'end' ? (endedAlready ? 'terminó' : 'termina hoy')
     : stage === '1d' ? 'termina mañana' : `termina en ${daysLeft} días`
-  const title = failed ? 'No pudimos cobrar tu plan de DANTEUP' : `${the} de DANTEUP ${when}`
+  const readonly = stage === 'readonly'
+  const title = readonly ? 'Tu empresa está en solo lectura en DANTEUP' : failed ? 'No pudimos cobrar tu plan de DANTEUP' : `${the} de DANTEUP ${when}`
 
-  const paragraphs = failed
+  const paragraphs = readonly
+    ? [
+        `Hola, ${esc(name)}. No registramos el pago del plan de ${bold(orgName)}: desde hoy podés entrar y ver tus datos, pero no crear ni modificar.`,
+        `Si no se hace el pago, después del ${bold(day(readonlyUntil))} se bloquea el acceso para todo el equipo.`,
+        'No se borra nada: en cuanto se hace el pago, vuelve todo como estaba.',
+      ]
+    : failed
     ? [
         `Hola, ${esc(name)}. Mercado Pago no pudo hacer el cobro de este mes del plan de ${bold(orgName)}.`,
-        `Tenés 7 días de gracia: seguís usando todo hasta el ${bold(day(graceUntil))}. Después vas a poder entrar y ver tus datos, pero no crear ni modificar hasta que se haga el pago.`,
+        `Tenés ${GRACE_DAYS} días de gracia: seguís usando todo hasta el ${bold(day(graceUntil))}. Después quedan ${READONLY_DAYS} días de solo lectura y, si no se hace el pago, el ${bold(day(readonlyUntil))} es el último día con acceso.`,
         'Revisá que la tarjeta esté vigente y tenga saldo, por si Mercado Pago vuelve a intentarlo, o pagá con otra tarjeta desde el botón. Si el pago ya se hizo, no tenés que hacer nada.',
       ]
     : stage === 'end'
     ? [
         `Hola, ${esc(name)}. ${what} de ${bold(orgName)} ${endedAlready ? 'terminó' : 'termina hoy,'} el ${bold(day(endsAt))}.`,
-        `No se corta nada de golpe: seguís usando todo hasta el ${bold(day(graceUntil))}. Después vas a poder entrar y ver tus datos, pero no crear ni modificar hasta ${verb} el plan.`,
+        `No se corta nada de golpe: seguís usando todo hasta el ${bold(day(graceUntil))}. Después vas a poder entrar y ver tus datos, pero no crear ni modificar, hasta el ${bold(day(readonlyUntil))}. Pasada esa fecha se bloquea el acceso hasta ${verb} el plan.`,
         'Tus clientes, presupuestos y movimientos quedan guardados: no se borra nada.',
       ]
     : [
@@ -109,7 +117,7 @@ export async function sendPlanEndedAdminEmail({ to, orgId, orgName, ownerName, o
     html: buildHtml({
       kicker: 'Panel Sistema', title: failed ? `${esc(orgName)}: falló el cobro del mes` : `${esc(orgName)}: vence ${what}`,
       paragraphs: [
-        `${failed ? 'Cubierto hasta el' : 'Vencimiento:'} ${bold(day(endsAt))}. Tiene acceso completo hasta el ${bold(day(graceUntil))}; después pasa a solo lectura.`,
+        `${failed ? 'Cubierto hasta el' : 'Vencimiento:'} ${bold(day(endsAt))}. Tiene acceso completo hasta el ${bold(day(graceUntil))}; después pasa a ${READONLY_DAYS} días de solo lectura y al final se bloquea.`,
         `Dueño: ${bold(ownerName)} (${esc(ownerEmail)}).`,
         failed ? 'Cuando entre el pago en Mercado Pago, se normaliza sola.' : 'Cuando active la suscripción en Mercado Pago, se habilita sola.',
       ],

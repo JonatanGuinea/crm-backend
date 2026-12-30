@@ -1,5 +1,5 @@
 import prisma from '../config/db.js'
-import { ACCESS_FIELDS, GRACE_DAYS, SUPPORT, effectivePlan, monthlyTotal, planAccess, subscriptionCovered, subscriptionOverdue, todayArg } from '../config/plans.js'
+import { ACCESS_FIELDS, GRACE_DAYS, READONLY_DAYS, SUPPORT, effectivePlan, monthlyTotal, planAccess, subscriptionCovered, subscriptionOverdue, todayArg } from '../config/plans.js'
 import { invalidateOrg } from './account-status.service.js'
 import { mpEnabled } from './mercadopago.service.js'
 import { sendPlanNoticeEmail, sendPlanEndedAdminEmail } from './plan-email.service.js'
@@ -8,10 +8,10 @@ import { sendPlanNoticeEmail, sendPlanEndedAdminEmail } from './plan-email.servi
      7d       → faltan 7 días o menos (solo prueba gratis: a quien paga todos los meses sería demasiado)
      1d       → falta 1 día
      end      → último día o ya vencido: arranca la gracia y se avisa también a los sysadmins
-     readonly → terminó la gracia (solo campanita)
+     readonly → terminó la gracia: avisa hasta cuándo puede entrar antes del bloqueo
    El dueño recibe correo y campanita; los administradores, campanita. Cada etapa sale una sola vez:
    Con suscripción activa en Mercado Pago (mpSubscriptionAt) no se envía ninguno, salvo que falle el
-   cobro del mes: ahí sale «end» (no pudimos cobrar, 7 días de gracia) y después «readonly».
+   cobro del mes: ahí sale «end» (no pudimos cobrar, arranca la gracia) y después «readonly».
    Organization.planNotice guarda «vencimiento:etapa» y se reserva de forma atómica antes de enviar. */
 
 const DAY = 86400000
@@ -20,6 +20,7 @@ const day = d => new Date(d).toISOString().slice(0, 10)
 const fmtDay = d => new Date(d).toLocaleDateString('es-AR', { day: 'numeric', month: 'long', timeZone: 'UTC' })
 
 function stageFor(a) {
+  if (a.state === 'blocked') return null
   if (a.state === 'readonly') return 'readonly'
   if (a.state === 'grace' || a.daysLeft === 0) return 'end'
   if (a.daysLeft === 1) return '1d'
@@ -34,7 +35,7 @@ function bellText(stage, a, graceUntil) {
   if (stage === '7d') return [`${what} termina en ${a.daysLeft} días`, `Vence el ${fmtDay(a.endsAt)}. ${verb} el plan para seguir usando DanteUP sin cortes.`]
   if (stage === '1d') return [`${what} termina mañana`, `Vence el ${fmtDay(a.endsAt)}. ${verb} el plan para seguir usando DanteUP sin cortes.`]
   if (stage === 'end') return [a.state === 'active' ? `${what} termina hoy` : `${what} terminó`, `Tenés acceso completo hasta el ${fmtDay(graceUntil)}. Después vas a poder ver tus datos, pero no modificarlos.`]
-  return ['Tu empresa está en modo solo lectura', 'Podés ver todos tus datos, pero no crear ni modificar. Se reactiva al activar el plan.']
+  return ['Tu empresa está en modo solo lectura', `Podés ver todos tus datos, pero no crear ni modificar, hasta el ${fmtDay(a.readonlyUntil)}. Después se bloquea el acceso hasta que se haga el pago. No se borra nada.`]
 }
 
 // chargeFailed: Mercado Pago acaba de rechazar el cobro del mes (sin el aviso de MP, se detecta a los 2 días).
@@ -63,7 +64,7 @@ export async function runPlanNotices({ orgIds, skipIds = [], chargeFailed = fals
 
 async function noticeFor(org, chargeFailed) {
   let access = planAccess(org)
-  if (access.state === 'free') return
+  if (access.state === 'free' || access.state === 'pending') return
   if (access.kind === 'subscription' && access.state === 'active') {
     const ends = subscriptionCovered(org)
     if (Number(org.planPrice ?? 1) === 0 || ends >= todayArg() || !(chargeFailed || subscriptionOverdue(org))) return
@@ -92,12 +93,12 @@ async function noticeFor(org, chargeFailed) {
   const plan = effectivePlan(org)
   const total = monthlyTotal(plan, org.memberships.length)
 
-  if (stage !== 'readonly' && org.owner?.email && !org.owner.disabledAt) {
+  if (org.owner?.email && !org.owner.disabledAt) {
     try {
       await sendPlanNoticeEmail({
         to: org.owner.email, name: org.owner.name, orgName: org.name, stage, kind: access.kind,
         daysLeft: access.daysLeft, endedAlready: access.state === 'grace',
-        endsAt: access.endsAt, graceUntil, monthlyTotal: total, support: SUPPORT, online: mpEnabled(),
+        endsAt: access.endsAt, graceUntil, readonlyUntil: graceUntil && new Date(graceUntil.getTime() + READONLY_DAYS * DAY), monthlyTotal: total, support: SUPPORT, online: mpEnabled(),
       })
     } catch (err) {
       // No salió: se libera la reserva (y la gracia) para reintentar en la próxima corrida

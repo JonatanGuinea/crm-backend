@@ -7,6 +7,9 @@ import { getOrgAccount } from '../services/account-status.service.js'
 const READ_METHODS = ['GET', 'HEAD', 'OPTIONS']
 const READONLY_ALLOWED = /^\/api\/notifications(\/|$)|^\/api\/quotes\/[^/]+\/renewal-read$|^\/api\/organizations\/current\/subscription(\/sync)?$/
 
+// Sin acceso (falta cargar la tarjeta, o terminó la solo lectura): solo se puede ver el plan y pagarlo
+const BLOCKED_ALLOWED = /^\/api\/organizations\/current\/(access|plan|subscription(\/sync)?)$/
+
 export const requireMembership = async (req, res, next) => {
   try {
     if (req.user.isSystemAdmin) {
@@ -37,10 +40,19 @@ export const requireMembership = async (req, res, next) => {
       return fail(res, 403, 'Esta organización está suspendida. Contactá al soporte de DanteUP.')
     }
 
-    if (account?.access.state === 'readonly' && !READ_METHODS.includes(req.method)
+    const state = account?.access.state
+    if ((state === 'pending' || state === 'blocked') && !BLOCKED_ALLOWED.test(req.originalUrl.split('?')[0])) {
+      return res.status(403).json({
+        error: state === 'pending' ? 'Falta cargar la tarjeta para empezar la prueba gratis.' : 'El acceso está bloqueado por falta de pago. Tus datos están guardados.',
+        code: 'PLAN_BLOCKED',
+        data: null,
+      })
+    }
+
+    if (state === 'readonly' && !READ_METHODS.includes(req.method)
       && !READONLY_ALLOWED.test(req.originalUrl.split('?')[0])) {
       return res.status(403).json({
-        error: account.access.kind === 'paid'
+        error: account.access.kind !== 'trial'
           ? 'El plan de la empresa venció: por ahora podés ver tus datos, pero no modificarlos.'
           : 'La prueba gratis terminó: por ahora podés ver tus datos, pero no modificarlos.',
         code: 'PLAN_READONLY',

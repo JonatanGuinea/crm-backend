@@ -9,7 +9,7 @@ export const PLANS = {
     name: 'Beta · Precio fundador',
     stage: 'Beta paga',
     currency: 'ARS',
-    monthlyPrice: 16263.69,
+    monthlyPrice: 16300,
     includedUsers: 3,
     extraUserPrice: 3469.59,
     billing: 'Mensual, en pesos argentinos, por Mercado Pago',
@@ -72,23 +72,32 @@ export function trialInfo(trialEndsAt) {
   return { endsAt: trialEndsAt, daysLeft: Math.max(0, daysLeft), active: daysLeft >= 0 }
 }
 
-export const GRACE_DAYS = 7
+// Recorrido de una empresa nueva: 30 días de prueba (con la tarjeta ya cargada), cobro, y si no entra el
+// pago 5 días de gracia con acceso completo, 10 de solo lectura y después acceso bloqueado (no se borra nada).
+export const TRIAL_DAYS = 30
+export const GRACE_DAYS = 5
+export const READONLY_DAYS = 10
 
 // Campos de Organization que necesita planAccess()
-export const ACCESS_FIELDS = { trialEndsAt: true, paidUntil: true, planGraceUntil: true, planPrice: true, mpSubscriptionAt: true }
+export const ACCESS_FIELDS = { trialEndsAt: true, paidUntil: true, planGraceUntil: true, planPrice: true, mpSubscriptionAt: true, planRequired: true }
 
 /* Estado de acceso según la prueba y los pagos. Vence en la fecha más lejana de las dos (inclusive).
      free     → sin control: no tiene prueba ni pagos cargados, o su precio acordado es 0
+     pending  → empresa nueva que todavía no cargó la tarjeta: sin acceso, solo puede activar el plan
      active   → vigente. Con suscripción activa en Mercado Pago (kind «subscription») no vence
                 mientras se cobre: solo pasa a gracia si falló el cobro del mes y ya se avisó
      grace    → venció, sigue con acceso completo
-     readonly → terminó la gracia: puede ver, no puede crear ni editar
+     readonly → terminó la gracia: puede ver, no puede crear ni editar (hasta readonlyUntil inclusive)
+     blocked  → terminó la solo lectura: sin acceso hasta pagar. Los datos se conservan
    La gracia empieza cuando se avisa (planGraceUntil lo fija el aviso), así nadie queda en
    solo lectura sin haber recibido el correo, aunque los crons hayan estado apagados. */
+const afterGrace = left => (left >= 0 ? 'grace' : left >= -READONLY_DAYS ? 'readonly' : 'blocked')
+const readonlyUntil = grace => new Date(grace + READONLY_DAYS * DAY)
+
 export function planAccess(org) {
   const trial = org?.trialEndsAt ? new Date(org.trialEndsAt).getTime() : null
   const paid = org?.paidUntil ? new Date(org.paidUntil).getTime() : null
-  const free = { state: 'free', kind: null, endsAt: null, daysLeft: null, graceUntil: null, graceDaysLeft: null }
+  const free = { state: 'free', kind: null, endsAt: null, daysLeft: null, graceUntil: null, graceDaysLeft: null, readonlyUntil: null }
   if (org?.mpSubscriptionAt) {
     const covered = Math.max(trial ?? 0, paid ?? 0) // hasta dónde llega lo ya cubierto, si se cancela
     const ends = subscriptionCovered(org)
@@ -96,12 +105,12 @@ export function planAccess(org) {
     // Al entrar el cobro, lo cubierto pasa la fecha de gracia y esta deja de contar
     if (g > ends && Number(org.planPrice ?? 1) !== 0) {
       const left = Math.round((g - todayArg()) / DAY)
-      return { state: left >= 0 ? 'grace' : 'readonly', kind: 'subscription', endsAt: new Date(ends), daysLeft: 0, graceUntil: new Date(g), graceDaysLeft: Math.max(0, left), coveredUntil: null }
+      return { state: afterGrace(left), kind: 'subscription', endsAt: new Date(ends), daysLeft: 0, graceUntil: new Date(g), graceDaysLeft: Math.max(0, left), readonlyUntil: readonlyUntil(g), coveredUntil: null }
     }
     return { ...free, state: 'active', kind: 'subscription', coveredUntil: covered >= todayArg() ? new Date(covered) : null }
   }
-  if (trial == null && paid == null) return free
-  if (org.planPrice != null && Number(org.planPrice) === 0) return free
+  if (org?.planPrice != null && Number(org.planPrice) === 0) return free
+  if (trial == null && paid == null) return org?.planRequired ? { ...free, state: 'pending' } : free
 
   const today = todayArg()
   const kind = paid != null && paid >= (trial ?? -Infinity) ? 'paid' : 'trial'
@@ -110,11 +119,11 @@ export function planAccess(org) {
   // Una gracia de un vencimiento anterior no cuenta
   const g = org.planGraceUntil ? new Date(org.planGraceUntil).getTime() : null
   const grace = g != null && g > ends ? g : null
-  const base = { kind, endsAt: new Date(ends), daysLeft: Math.max(0, daysLeft), graceUntil: grace && new Date(grace), graceDaysLeft: null }
+  const base = { kind, endsAt: new Date(ends), daysLeft: Math.max(0, daysLeft), graceUntil: grace && new Date(grace), graceDaysLeft: null, readonlyUntil: grace && readonlyUntil(grace) }
   if (daysLeft >= 0) return { ...base, state: 'active' }
   if (grace == null) return { ...base, state: 'grace', graceDaysLeft: GRACE_DAYS }
   const graceDaysLeft = Math.round((grace - today) / DAY)
-  return { ...base, state: graceDaysLeft >= 0 ? 'grace' : 'readonly', graceDaysLeft: Math.max(0, graceDaysLeft) }
+  return { ...base, state: afterGrace(graceDaysLeft), graceDaysLeft: Math.max(0, graceDaysLeft) }
 }
 
 // Último día cubierto con suscripción (medianoche UTC): el alta, la prueba o el último cobro

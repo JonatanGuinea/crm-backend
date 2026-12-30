@@ -1,9 +1,14 @@
 import { stopBeforeDelete } from '../services/plan-subscription.service.js'
 import prisma from '../config/db.js'
+import { TRIAL_DAYS, todayArg } from '../config/plans.js'
+import { mpEnabled } from '../services/mercadopago.service.js'
 import { success, fail } from '../utils/response.js'
 import { seedDefaultCategories } from './financial-categories.controller.js'
 import { toWebp } from '../utils/toWebp.js'
 import { uploadFile, deleteFile } from '../config/supabase.js'
+
+// Empresa nueva: sin acceso hasta cargar la tarjeta en Mercado Pago. Si el cobro no está configurado, arranca la prueba igual.
+const newOrgPlan = () => (mpEnabled() ? { planRequired: true } : { trialEndsAt: new Date(todayArg() + (TRIAL_DAYS - 1) * 86400000) })
 
 export const createOrganization = async (req, res) => {
   try {
@@ -37,7 +42,7 @@ export const createOrganization = async (req, res) => {
 
     const organization = await prisma.organization.create({
       data: {
-        name, ownerId: userId, slug,
+        name, ownerId: userId, slug, ...newOrgPlan(),
         cuit:            cuit?.trim()    || null,
         email:           email?.trim()   || null,
         website:         website?.trim() || null,

@@ -1,5 +1,5 @@
 import prisma from '../config/db.js'
-import { effectivePlan, monthlyTotal, planAccess, todayArg } from '../config/plans.js'
+import { TRIAL_DAYS, effectivePlan, monthlyTotal, planAccess, todayArg } from '../config/plans.js'
 import { invalidateOrg } from './account-status.service.js'
 import { logAudit } from './audit.service.js'
 import * as mp from './mercadopago.service.js'
@@ -9,18 +9,21 @@ import { runPlanNotices } from './plan-access.service.js'
    La fuente de verdad es siempre la API de MP: los avisos (webhook), la vuelta del pago y el cron solo
    disparan una sincronización, nunca se confía en lo que traen.
      authorized        → mpSubscriptionAt: sin vencimiento, avisos ni bloqueo, salvo que falle el cobro
-                         del mes: aviso, 7 días de gracia y solo lectura hasta que entre el pago
+                         del mes: aviso, gracia, solo lectura y bloqueo hasta que entre el pago
      paused, cancelled → rige paidUntil (un mes desde el último cobro) y después avisos, gracia y solo lectura */
 
 const DAY = 86400000
 const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:5173'
+// Adónde vuelve Mercado Pago después de cargar la tarjeta: en producción, la página de gracias de la landing
+const BACK_URL = process.env.MP_BACK_URL
+  || (process.env.NODE_ENV === 'production' ? 'https://danteup.com/contratacion/gracias/' : `${FRONTEND_URL}/profile?suscripcion=ok`)
 
 export class SubscriptionError extends Error {
   constructor(status, message) { super(message); this.status = status }
 }
 
 const SELECT = {
-  id: true, name: true, trialEndsAt: true, paidUntil: true, planGraceUntil: true, planPrice: true, planIncludedUsers: true,
+  id: true, name: true, ownerId: true, planRequired: true, trialEndsAt: true, paidUntil: true, planGraceUntil: true, planPrice: true, planIncludedUsers: true,
   mpSubscriptionAt: true, mpPlanId: true, mpPreapprovalId: true, mpAmount: true, mpNextPaymentAt: true,
   _count: { select: { memberships: { where: { status: 'active' } } } },
 }
@@ -35,6 +38,25 @@ function coveredUntil(chargedAt) {
   return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, Math.min(d.getUTCDate(), lastOfNext)) - DAY)
 }
 
+// La prueba gratis es una sola por dueño: con otra empresa, el primer cobro es en el momento
+export async function trialDaysFor(ownerId) {
+  const [user, orgs] = await Promise.all([
+    prisma.user.findUnique({ where: { id: ownerId }, select: { trialUsedAt: true } }),
+    prisma.organization.count({ where: { ownerId, trialEndsAt: { not: null } } }),
+  ])
+  return user?.trialUsedAt || orgs ? 0 : TRIAL_DAYS
+}
+
+// Empresa nueva que acaba de cargar la tarjeta: último día de la prueba que le dio MP (null si no tiene)
+async function newTrialEnd(org, pre) {
+  if (!org.planRequired || org.trialEndsAt || org.paidUntil) return null
+  const planId = pre.preapproval_plan_id ?? org.mpPlanId
+  const trial = pre.auto_recurring?.free_trial ?? (planId ? (await mp.getPlan(planId)).auto_recurring?.free_trial : null)
+  if (!trial?.frequency) return null
+  const since = new Date(new Date(pre.date_created ?? Date.now()).getTime() - 3 * 3600000).setUTCHours(0, 0, 0, 0)
+  return new Date(since + (trial.frequency - 1) * DAY)
+}
+
 // Guarda en la empresa lo que dice MP de su suscripción
 async function apply(org, pre, { chargedAt, req } = {}) {
   const active = pre.status === 'authorized'
@@ -44,10 +66,12 @@ async function apply(org, pre, { chargedAt, req } = {}) {
   // Sin prueba ni cobros quedaría «sin control»: al cortarse, vence hoy
   if (!active && !paidUntil && !org.trialEndsAt) paidUntil = new Date(todayArg())
   const was = !!org.mpSubscriptionAt
+  const trialEnd = active && !was ? await newTrialEnd(org, pre) : null
   const { count } = await prisma.organization.updateMany({
     where: { id: org.id, mpPreapprovalId: org.mpPreapprovalId, mpSubscriptionAt: org.mpSubscriptionAt },
     data: {
       paidUntil,
+      ...(trialEnd && { trialEndsAt: trialEnd }),
       mpPreapprovalId: pre.status === 'cancelled' ? null : String(pre.id),
       mpSubscriptionAt: active ? org.mpSubscriptionAt ?? new Date() : null,
       mpAmount: active ? pre.auto_recurring?.transaction_amount ?? org.mpAmount : null,
@@ -57,6 +81,7 @@ async function apply(org, pre, { chargedAt, req } = {}) {
     },
   })
   invalidateOrg(org.id)
+  if (count && trialEnd) await prisma.user.updateMany({ where: { id: org.ownerId, trialUsedAt: null }, data: { trialUsedAt: new Date() } })
   if (count && active !== was) {
     await logAudit({ req, organizationId: org.id, action: active ? 'plan.subscription_on' : 'plan.subscription_off', entity: 'organization', entityId: org.id, meta: { preapprovalId: String(pre.id), status: pre.status, amount: pre.auto_recurring?.transaction_amount ?? null } })
   }
@@ -95,7 +120,9 @@ export async function startSubscription(orgId, req) {
   if (org.mpPreapprovalId) await mp.cancelPreapproval(org.mpPreapprovalId)
 
   const covered = Math.max(org.trialEndsAt?.getTime() ?? 0, org.paidUntil?.getTime() ?? 0)
-  const freeDays = Math.max(0, Math.round((covered - todayArg()) / DAY) + 1)
+  const freeDays = planAccess(org).state === 'pending'
+    ? await trialDaysFor(org.ownerId)
+    : Math.max(0, Math.round((covered - todayArg()) / DAY) + 1)
 
   const old = org.mpPlanId ? await mp.getPlan(org.mpPlanId).catch(() => null) : null
   const r = old?.auto_recurring
@@ -103,7 +130,7 @@ export async function startSubscription(orgId, req) {
 
   const plan = await mp.createPlan({
     reason: `DanteUP · ${org.name}`, amount, freeDays, reference: org.id,
-    backUrl: `${FRONTEND_URL}/profile?suscripcion=ok`,
+    backUrl: BACK_URL,
   })
   const { count } = await prisma.organization.updateMany({
     where: { id: org.id, mpPlanId: org.mpPlanId, mpSubscriptionAt: null },

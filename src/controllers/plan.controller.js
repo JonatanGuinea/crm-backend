@@ -2,7 +2,7 @@ import prisma from '../config/db.js'
 import { success, fail } from '../utils/response.js'
 import { SUPPORT, ACCESS_FIELDS, effectivePlan, monthlyTotal, planAccess, subscriptionInfo, trialInfo } from '../config/plans.js'
 import { mpEnabled, validSignature } from '../services/mercadopago.service.js'
-import { SubscriptionError, startSubscription, syncSubscription, cancelSubscription, handleNotification } from '../services/plan-subscription.service.js'
+import { SubscriptionError, startSubscription, trialDaysFor, syncSubscription, cancelSubscription, handleNotification } from '../services/plan-subscription.service.js'
 
 // GET /api/organizations/current/access — cualquier miembro. Lo usa el cartel de vencimiento.
 // El precio y el contacto van solo al dueño y a los administradores.
@@ -11,12 +11,18 @@ export async function getMyAccess(req, res) {
     const orgId = req.user.organizationId
     if (!orgId) return success(res, 200, null)
     const [org, membership] = await Promise.all([
-      prisma.organization.findUnique({ where: { id: orgId }, select: { name: true, ...ACCESS_FIELDS } }),
+      prisma.organization.findUnique({ where: { id: orgId }, select: { name: true, ownerId: true, planIncludedUsers: true, ...ACCESS_FIELDS, _count: { select: { memberships: { where: { status: 'active' } } } } } }),
       req.membership ?? prisma.organizationMembership.findFirst({ where: { userId: req.user.id, organizationId: orgId, status: 'active' }, select: { role: true } }),
     ])
     if (!org) return fail(res, 404, 'Empresa no encontrada')
     const manages = ['owner', 'admin'].includes(membership?.role)
-    success(res, 200, { ...planAccess(org), organization: org.name, manages, ...(manages && { support: SUPPORT, online: mpEnabled(), canActivate: mpEnabled() && membership.role === 'owner' }) })
+    const access = planAccess(org)
+    // Pantalla de alta o de bloqueo: precio y, si es una empresa nueva, los días de prueba que le tocan
+    const offer = manages && ['pending', 'blocked'].includes(access.state) && {
+      monthlyTotal: monthlyTotal(effectivePlan(org), org._count.memberships),
+      trialDays: access.state === 'pending' ? await trialDaysFor(org.ownerId) : 0,
+    }
+    success(res, 200, { ...access, ...(offer && { offer }), organization: org.name, manages, ...(manages && { support: SUPPORT, online: mpEnabled(), canActivate: mpEnabled() && membership.role === 'owner' }) })
   } catch (err) {
     fail(res, 500, err.message)
   }
